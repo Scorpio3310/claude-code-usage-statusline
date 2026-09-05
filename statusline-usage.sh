@@ -12,7 +12,7 @@
 # published API rates (hence "≈"). Transcripts are append-only, so the cache keeps a
 # byte offset per file and each render parses only the tail of what grew.
 #
-# The Fable 5 meter and usage-credit balance are OFF unless REMOTE=1: Claude Code only puts
+# The Fable meter and usage-credit balance are OFF unless REMOTE=1: Claude Code only puts
 # five_hour and seven_day in the payload, so those come from the endpoint /usage reads.
 # That fetch (and the git dirty count) run detached in the background — a render never
 # blocks — read your existing OAuth token, never refresh it, and fail silently.
@@ -32,7 +32,7 @@ command -v python3 >/dev/null 2>&1 || {
 
 # Single source of truth for the version; the GitHub release workflow checks it
 # against package.json and the git tag. Exported so the Python side can read it.
-export STATUSLINE_VERSION="1.0.2"
+export STATUSLINE_VERSION="1.0.3"
 
 CONF_PATH="${CLAUDE_USAGE_CONF:-$HOME/.claude/statusline-usage.conf}"
 
@@ -823,7 +823,7 @@ def _spawn_detached(lock_path, fn, ttl=30):
     except Exception: pass
     os._exit(0)                              # _exit: never flush inherited buffers
 
-# ---- remote (opt-in): Fable 5 window + usage credits ------------------------
+# ---- remote (opt-in): Fable window + usage credits --------------------------
 USAGE_URL     = "https://api.anthropic.com/api/oauth/usage"
 RCACHE        = os.path.join(HOME, ".usage-remote-cache.json")
 RLOCK         = os.path.join(HOME, ".usage-remote-cache.lock")
@@ -887,8 +887,9 @@ def _parse_usage(data):
             v = float(v)
         except (TypeError, ValueError):
             continue
-        # Claude Code itself calls the Fable bucket the "Fable 5 limit".
-        label = "Fable 5" if name.strip().lower() == "fable" else name
+        # The endpoint names the bucket by family ("Fable"): it is the shared Fable 5.x
+        # pool, and Claude Code itself labels it the "Fable limit" — so no version.
+        label = name.strip()
         bucket = {"key": name.strip().lower().split()[0], "label": label,
                   "pct": max(0.0, min(100.0, v)), "resets_at": _epoch(entry.get("resets_at"))}
         out["buckets"].append(bucket)
@@ -1181,34 +1182,38 @@ def build_warnings(meters, remote, now, d, eom_over=None):
     return out[:2]
 
 # ---- spend reconstruction ---------------------------------------------------
-# Per-model $/token (input, output). Cache read = 0.1x input; cache write =
-# 1.25x (5m) / 2x (1h) input. Standard sticker rates; a reconstruction, so it
+# Per-model $/token (input, output, cache read). Cache read = 0.1x input, except
+# Fable 5.1 / Mythos 5.1 where it is 0.025x ($0.25/Mtok); cache write = 1.25x (5m)
+# / 2x (1h) input everywhere. Standard sticker rates; a reconstruction, so it
 # will be close to but not identical to Claude Code cost.total_cost_usd.
 SEARCH_COST = 10.0 / 1000    # web search is billed per request, on top of tokens
 
-def model_rates(model, speed=None, ts=None):
+def model_rates(model, speed=None):
     m = (model or "").lower()
-    def per(i, o): return (i / 1e6, o / 1e6)
+    def per(i, o, read=0.1): return (i / 1e6, o / 1e6, i * read / 1e6)
     if "haiku-3-5" in m or "haiku-3.5" in m: return per(0.80, 4.0)
     if "haiku-3" in m:                       return per(0.25, 1.25)
     if "haiku" in m:                         return per(1.0, 5.0)   # haiku 4.5
-    if "fable" in m or "mythos" in m:        return per(10.0, 50.0) # fable/mythos 5
-    if "sonnet-5" in m:
-        # Introductory rate through 2026-08-31, priced by the record's own timestamp.
-        return per(2.0, 10.0) if ts and ts[:10] <= "2026-08-31" else per(3.0, 15.0)
+    if "fable" in m or "mythos" in m:
+        # The original Fable 5 / Mythos 5 read the cache at the usual 0.1x; every
+        # later release of the family (5.1 onward) at 0.025x.
+        legacy = re.search(r"(fable|mythos)-5(?![-.\d])", m)
+        return per(10.0, 50.0, 0.1 if legacy else 0.025)
+    if "sonnet-5" in m:                      return per(2.0, 10.0)  # launch price, made permanent
     if "sonnet" in m:                        return per(3.0, 15.0)  # sonnet 4-4.6
     if "opus-4-1" in m or "opus-4-0" in m:   return per(15.0, 75.0)
     if "opus-5" in m or "opus-4-8" in m:
-        # Fast mode runs the same model at premium rates where it is supported.
+        # Fast mode runs the same model at premium rates where it is supported;
+        # the cache multipliers stack on top of the fast price.
         return per(10.0, 50.0) if speed == "fast" else per(5.0, 25.0)
     return per(5.0, 25.0)                    # opus 4-4.7 and unknown models
 
-def msg_cost(usage, model, ts=None):
+def msg_cost(usage, model):
     if not isinstance(usage, dict): return 0.0, 0
-    ir, orate = model_rates(model, usage.get("speed"), ts)
+    ir, orate, rr = model_rates(model, usage.get("speed"))
     c  = (usage.get("input_tokens") or 0) * ir
     c += (usage.get("output_tokens") or 0) * orate
-    c += (usage.get("cache_read_input_tokens") or 0) * ir * 0.1
+    c += (usage.get("cache_read_input_tokens") or 0) * rr
     cc = usage.get("cache_creation")
     if isinstance(cc, dict):
         c += (cc.get("ephemeral_5m_input_tokens") or 0) * ir * 1.25
@@ -1264,7 +1269,7 @@ def file_costs(path, start=0, prev=None):
                 day, hour = local_stamp(o.get("timestamp") or "")
                 if not day:
                     continue
-                cost, n_search = msg_cost(usage, msg.get("model"), o.get("timestamp"))
+                cost, n_search = msg_cost(usage, msg.get("model"))
                 if n_search:
                     searches[day] = searches.get(day, 0) + n_search
                 cc = usage.get("cache_creation")
@@ -1304,9 +1309,11 @@ def spend_all():
     cache = _read_json(cache_path) or {}
     # Day/hour stamps are local time frozen at parse time; after a timezone change
     # (travel, DST) old entries would silently mix two clocks — invalidate instead.
+    # The version bumps whenever the rate table changes (v5: Fable 5.1 cache reads),
+    # so cached dollar totals are never left at stale prices.
     tz_off = time.localtime().tm_gmtoff
     entries = cache.get("files", {}) \
-        if cache.get("version") == 4 and cache.get("tz") == tz_off else {}
+        if cache.get("version") == 5 and cache.get("tz") == tz_off else {}
 
     new_entries, dirty = {}, False
     for path in files:
@@ -1354,7 +1361,7 @@ def spend_all():
     # few KB of tail next time. New/removed files always write through.
     if len(new_entries) != len(entries) or \
             (dirty and time.time() - (cache.get("written_at") or 0) > 5):
-        _write_json(cache_path, {"version": 4, "tz": tz_off,
+        _write_json(cache_path, {"version": 5, "tz": tz_off,
                                  "written_at": time.time(), "files": new_entries})
     return out
 
@@ -1603,8 +1610,8 @@ def run_doctor():
     size = sum(os.path.getsize(f) for f in files if os.path.exists(f))
     line(ok if files else bad, "transcripts", f"{len(files)} files, {size / 1e6:.0f} MB")
     cc = _read_json(os.path.join(HOME, ".usage-cost-cache.json")) or {}
-    if cc.get("version") == 4:
-        line(ok, "cost cache", f"v4, {len(cc.get('files', {}))} files tracked")
+    if cc.get("version") == 5:
+        line(ok, "cost cache", f"v5, {len(cc.get('files', {}))} files tracked")
     else:
         line(na, "cost cache", f"version {cc.get('version', 'missing')} — next render re-reads everything once")
     try:
@@ -1622,7 +1629,7 @@ def run_doctor():
     except Exception:
         pass
 
-    print("\nremote (Fable 5 + usage credits)")
+    print("\nremote (Fable + usage credits)")
     if not REMOTE:
         line(na, "disabled", "set REMOTE=1 to enable")
     else:
@@ -2086,7 +2093,7 @@ LINE2={LINE2}
 # off = no git segment · branch = branch name only (free) · dirty = also count changes
 GIT={GIT}
 
-# 1 = also fetch per-model quotas (Fable 5, Opus, ...) and the usage-credit balance
+# 1 = also fetch per-model quotas (Fable, Opus, ...) and the usage-credit balance
 # from api.anthropic.com. Besides the UPDATE check below, the only part of the
 # script that touches the network.
 REMOTE={REMOTE}
@@ -2179,7 +2186,7 @@ TUI_HELP = {
     "RULE": "adds a ─ rule as the last line — separates usage from Claude Code's own footer",
     "MARGIN": "columns shaved off the reported width — raise (2-4) if Claude Code clips the line with …",
     "GIT": "branch is read from .git/HEAD (free); dirty also counts changes in the background",
-    "REMOTE": "fetches Fable 5/Opus quotas + usage credits from api.anthropic.com (cached, opt-in)",
+    "REMOTE": "fetches Fable/Opus quotas + usage credits from api.anthropic.com (cached, opt-in)",
     "NOTIFY": "desktop notification when something crosses the threshold",
     "UPDATE": "daily new-version check: notify = dim hint on line 2 · auto = self-update the installed copy · off = no network",
     "title": "session name set with /rename", "model": "current model + fast-mode badge",

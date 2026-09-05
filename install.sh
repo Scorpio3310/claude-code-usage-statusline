@@ -84,4 +84,4 @@ echo "     bash $DEST --save-preset work   # snapshot configs, switch with --pre
 echo "     or override a single setting for one session, e.g."
 echo "       export CLAUDE_USAGE_STYLE=full      # adaptive | full | compact"
 echo "       export CLAUDE_USAGE_THRESHOLD=75"
-echo "       export CLAUDE_USAGE_REMOTE=1        # Fable 5 meter + usage credits"
+echo "       export CLAUDE_USAGE_REMOTE=1        # Fable meter + usage credits"

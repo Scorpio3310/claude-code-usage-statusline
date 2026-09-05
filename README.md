@@ -17,7 +17,7 @@ session $2.10 · today ≈$72.19 (Opus $38.66 · Fable $33.52) · month ≈$1,28
 Loud, because two windows will run out before they reset:
 
 ```
-⚡ Opus 5·1M  ⚡fast  high  ⚠ 5h ▉▉▉▉▉▉▉▉ 91%·39m  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  Fable 5 61%  ctx 12%  ⏱ 12m
+⚡ Opus 5·1M  ⚡fast  high  ⚠ 5h ▉▉▉▉▉▉▉▉ 91%·39m  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  Fable 61%  ctx 12%  ⏱ 12m
 session $2.10 · today ≈$72.19 · month ≈$1,284 · credits $12.40 of unlimited · ⚠ 5h limit in ~25m · ⚠ 7d limit in ~23h
 ```
 
@@ -28,7 +28,7 @@ with your real numbers before you commit to it:
 bash ~/.claude/statusline-usage.sh --configure
 ```
 
-<sub>\* Two exceptions, both under your control: the opt‑in [remote meter](#about-the-remote-meter-fable-5--usage-credits)
+<sub>\* Two exceptions, both under your control: the opt‑in [remote meter](#about-the-remote-meter-fable--usage-credits)
 and a once‑a‑day version check (`UPDATE=off` disables it).</sub>
 
 ## Install
@@ -292,7 +292,7 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 | `⚡fast` | `fast_mode` | Fast mode is on — worth noticing, it's **double** the per‑token price. |
 | `5h … %·39m` | `rate_limits.five_hour` | Your **5‑hour** subscription usage and the countdown to reset (the `·39m` part follows the `RESET` option — countdown, wall‑clock time, or hidden). |
 | `7d … %·2d` | `rate_limits.seven_day` | Your **7‑day (weekly)** subscription usage and reset countdown (also governed by `RESET`). |
-| `Fable 5 … %·6d` | `/api/oauth/usage` | **Opt‑in.** Per‑model weekly windows. `quota` shows every bucket your account has (Fable 5, Opus, Sonnet…); naming one shows just that one. |
+| `Fable … %·6d` | `/api/oauth/usage` | **Opt‑in.** Per‑model weekly windows. `quota` shows every bucket your account has (Fable, Opus, Sonnet…); naming one shows just that one. The Fable window is the shared Fable 5.x pool. |
 | `⑂ main !3 +1 ↑2↓1` | `.git/HEAD` + `git status` | Branch, changed files (`!`), staged files (`+`), and commits ahead/behind upstream (`↑↓`) — each part only when non‑zero. The branch is read straight from `.git/HEAD` — no subprocess, no cost. The counts need one `git status --porcelain -b`, so they refresh in the background keyed on the index mtime; `GIT=branch` skips them entirely. |
 | `vim NORMAL` | `vim.mode` | Vim editor mode — only present when vim mode is on. Amber outside INSERT. |
 | `code-architect` | `agent.name` | Agent name when Claude Code runs with `--agent`. |
@@ -309,7 +309,7 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 |---|---|---|
 | `session $2.10` | `cost.total_cost_usd` | Cost of **this** session, as reported by Claude Code. |
 | `today ≈$72.19` | local transcripts | Estimated total across **all** local sessions today (see below). |
-| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable costs 2× Opus per token, so the split is usually the interesting part. |
+| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable costs 2× Opus per token (though Fable 5.1 reads the cache at a quarter of the usual rate), so the split is usually the interesting part. |
 | `month ≈$1,284` | local transcripts | Month to date, same reconstruction. |
 | `≈$88/h` | local transcripts | Burn rate from hourly buckets: the current hour extrapolated once it has ten minutes of signal, otherwise the last complete one. |
 | `eom ≈$32,750` | computed | Straight-line month-end forecast from the pace so far (hidden in the first two days of a month). Red — plus a `projected over budget` warning — when it beats `BUDGET_MONTH`, which tells you you're heading over **before** it happens. |
@@ -380,6 +380,12 @@ cost seconds — the warm incremental pass costs a few milliseconds. The first r
 an upgrade (or a timezone change, which invalidates the local‑day grouping) re‑reads
 everything once.
 
+Cache reads are priced per model, not per tier: a cache hit costs 0.1× the input rate
+everywhere except on Fable 5.1 and Mythos 5.1, where it is 0.025× ($0.25 per Mtok
+instead of $1). On a long agentic session cache reads are most of the bill, so the
+exact model matters. Sonnet 5 is priced at its $2/$10 launch rate, which Anthropic
+made permanent.
+
 Fast mode is priced correctly: messages carry `usage.speed`, and on the models that
 support it fast mode bills at **double** the standard rate ($10/$50 per Mtok on Opus 5
 instead of $5/$25). Web searches are counted too — they're billed per request on top of
@@ -393,10 +399,10 @@ Important:
 - It counts only **local Claude Code** sessions — it does **not** include claude.ai
   web usage or other machines.
 
-### About the remote meter (Fable 5 + usage credits)
+### About the remote meter (Fable + usage credits)
 
 Claude Code puts only `five_hour` and `seven_day` into the statusline payload. Per‑model
-weekly windows — the ones `/usage` shows, e.g. **Fable 5** — and the usage‑credit balance
+weekly windows — the ones `/usage` shows, e.g. **Fable**, the shared Fable 5.x pool — and the usage‑credit balance
 are simply not in the data the statusline receives, at any version. The only way to show
 them is to ask the same endpoint `/usage` reads, so this is **opt‑in and off by default**:
 
@@ -404,7 +410,7 @@ them is to ask the same endpoint `/usage` reads, so this is **opt‑in and off b
 export CLAUDE_USAGE_REMOTE=1    # or REMOTE=1 in the config file
 ```
 
-It adds two things: the **Fable 5** weekly meter on line 1, and **usage credits** on
+It adds two things: the **Fable** weekly meter on line 1, and **usage credits** on
 line 2 — how much real money has been spent beyond the subscription this month
 (`$12.40 of unlimited`, or `$12.40/$50 (25%)` when your plan caps it, or `credits off`
 when spillover isn't possible at all). If your plan denominates the weekly window in
@@ -452,7 +458,8 @@ ships a new model:
   `elif` for the family key).
 - **Pricing** for the `today ≈$` estimate falls back to a default rate for an unrecognized
   model until you add its rate to `model_rates()` — API prices aren't part of the statusline
-  data, so they can't be detected automatically.
+  data, so they can't be detected automatically. The cache‑read multiplier lives there too:
+  0.1× of the input rate by default, 0.025× for the Fable 5.1 generation.
 
 ## Notes & limitations
 
@@ -466,7 +473,7 @@ ships a new model:
 - **Per‑model quotas and credit balances are not in the statusline payload.** Claude Code
   builds it from `five_hour` and `seven_day` only — there is no `seven_day_opus`,
   `seven_day_sonnet`, per‑model bucket or `extra_usage` to read, no matter how you parse
-  it. The opt‑in [remote meter](#about-the-remote-meter-fable-5--usage-credits) works
+  it. The opt‑in [remote meter](#about-the-remote-meter-fable--usage-credits) works
   around this by asking the endpoint `/usage` reads.
 - The projection is a **straight‑line estimate**: it assumes the rest of the window looks
   like the part you've already used. A quiet afternoon or an overnight batch will move it.
@@ -476,7 +483,7 @@ ships a new model:
   mtime, so the number can lag by one render after you save a file. `GIT=branch` avoids
   running git at all.
 - Everything runs locally; no data is collected or transmitted anywhere, unless you
-  explicitly enable the [remote meter](#about-the-remote-meter-fable-5--usage-credits).
+  explicitly enable the [remote meter](#about-the-remote-meter-fable--usage-credits).
 
 ## Files
 
