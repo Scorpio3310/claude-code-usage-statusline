@@ -10,14 +10,14 @@ key, no external server, nothing leaves your machine.\*
 Quiet, because nothing needs your attention yet:
 
 ```
-⚡ Opus 5·1M  high  7d 34%  ctx 12%  ⏱ 12m
+⚡ Opus 5.5·1M  high  7d 34%  ctx 12%  ⏱ 12m
 session $2.10 · today ≈$72.19 (Opus $38.66 · Fable $33.52) · month ≈$1,284
 ```
 
 Loud, because two windows will run out before they reset:
 
 ```
-⚡ Opus 5·1M  ⚡fast  high  ⚠ 5h ▉▉▉▉▉▉▉▉ 91%·39m  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  Fable 61%  ctx 12%  ⏱ 12m
+⚡ Opus 5.5·1M  ⚡fast  high  ⚠ 5h ▉▉▉▉▉▉▉▉ 91%·39m  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  Fable 61%  ctx 12%  ⏱ 12m
 session $2.10 · today ≈$72.19 · month ≈$1,284 · credits $12.40 of unlimited · ⚠ 5h limit in ~25m · ⚠ 7d limit in ~23h
 ```
 
@@ -184,13 +184,13 @@ Thirteen themes, all previewable with `--preview` and switchable live in the con
 ![All thirteen themes](https://raw.githubusercontent.com/Scorpio3310/claude-code-usage-statusline/main/themes.png)
 
 ```
-plain      ⚡ Opus 5·1M high  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  ctx 12% of 1M  ⏱ 1h 11m
-boxed      │ ⚡ Opus 5·1M │ 7d 44% │ ⑂ main !3 │ 📁 statusline │ ctx 39% of 200k │
-dots       ⚡ Opus 5·1M · 7d 44% · ctx 12% of 1M · ⏱ 1h 11m
-prompt     ╭─ ⚡ Opus 5·1M · ⚠ 7d ▰▰▰▰▰▰▰▱ 83%·2d · ctx 12% of 1M
+plain      ⚡ Opus 5.5·1M high  ⚠ 7d ▉▉▉▉▉▉▉░ 83%·2d  ctx 12% of 1M  ⏱ 1h 11m
+boxed      │ ⚡ Opus 5.5·1M │ 7d 44% │ ⑂ main !3 │ 📁 statusline │ ctx 39% of 200k │
+dots       ⚡ Opus 5.5·1M · 7d 44% · ctx 12% of 1M · ⏱ 1h 11m
+prompt     ╭─ ⚡ Opus 5.5·1M · ⚠ 7d ▰▰▰▰▰▰▰▱ 83%·2d · ctx 12% of 1M
            ╰─ session $2.10 · today ≈$127 · month ≈$28,088
-gutter     ▌ ⚡ Opus 5·1M · ⚠ 7d 83%·2d · ctx 12% of 1M   (▌ = worst meter's zone color)
-mono       Opus 5-1M | ! 7d #######- 83%-2d | ctx 12% of 1M | 1h 11m
+gutter     ▌ ⚡ Opus 5.5·1M · ⚠ 7d 83%·2d · ctx 12% of 1M   (▌ = worst meter's zone color)
+mono       Opus 5.5-1M | ! 7d #######- 83%-2d | ctx 12% of 1M | 1h 11m
 badge      colored blocks with inverse text — the boxed-screenshot look, in any font
 soft       one dark band, segments as colored text with ╱ separators — starship's
            "classic" look, any font, immune to minimum-contrast terminal features
@@ -201,10 +201,10 @@ powerline  block train: hard color edges in any font,  arrows with a Nerd Font
 slant      block train with ╱ cuts in any font,  edges with a Nerd Font
 capsule    each segment its own pill:  caps with a Nerd Font, wider pills without
 
-frame      ╭──────────────────────────────────────────────╮
-           │ ⚡ Opus 5·1M · ⚠ 7d ▰▰▰▰▰▰▰▱ 83%·2d · ctx 12% │
-           │ session $2.10 · today ≈$127 · month ≈$28,088 │
-           ╰──────────────────────────────────────────────╯
+frame      ╭────────────────────────────────────────────────╮
+           │ ⚡ Opus 5.5·1M · ⚠ 7d ▰▰▰▰▰▰▰▱ 83%·2d · ctx 12% │
+           │ session $2.10 · today ≈$127 · month ≈$28,088   │
+           ╰────────────────────────────────────────────────╯
 ```
 
 `frame` draws a real box around the whole block, stretched to the terminal width;
@@ -287,7 +287,7 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 | Segment | Source | Meaning |
 |---|---|---|
 | `refactor pricing` | `session_name` | The session title you set with `/rename`. Truncated, and among the first things dropped on a narrow terminal. |
-| `⚡ Opus 5·1M` | `model.id` | Current model, colored per family (Opus / Sonnet / Haiku / Fable), with version and a `·1M` tag when running with the 1M‑token context window. |
+| `⚡ Opus 5.5·1M` | `model.id` | Current model, colored per family (Opus / Sonnet / Haiku / Fable), with version and a `·1M` tag when running with the 1M‑token context window. |
 | `high` | `effort.level` | Reasoning effort (`low`/`medium`/`high`/`xhigh`/`max`). Omitted when the model doesn't support it. |
 | `⚡fast` | `fast_mode` | Fast mode is on — worth noticing, it's **double** the per‑token price. |
 | `5h … %·39m` | `rate_limits.five_hour` | Your **5‑hour** subscription usage and the countdown to reset (the `·39m` part follows the `RESET` option — countdown, wall‑clock time, or hidden). |
@@ -309,7 +309,7 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 |---|---|---|
 | `session $2.10` | `cost.total_cost_usd` | Cost of **this** session, as reported by Claude Code. |
 | `today ≈$72.19` | local transcripts | Estimated total across **all** local sessions today (see below). |
-| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable costs 2× Opus per token (though Fable 5.1 reads the cache at a quarter of the usual rate), so the split is usually the interesting part. |
+| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable costs 2.5× Opus 5.5 per token, so the split is usually the interesting part. |
 | `month ≈$1,284` | local transcripts | Month to date, same reconstruction. |
 | `≈$88/h` | local transcripts | Burn rate from hourly buckets: the current hour extrapolated once it has ten minutes of signal, otherwise the last complete one. |
 | `eom ≈$32,750` | computed | Straight-line month-end forecast from the pace so far (hidden in the first two days of a month). Red — plus a `projected over budget` warning — when it beats `BUDGET_MONTH`, which tells you you're heading over **before** it happens. |
@@ -381,14 +381,16 @@ an upgrade (or a timezone change, which invalidates the local‑day grouping) re
 everything once.
 
 Cache reads are priced per model, not per tier: a cache hit costs 0.1× the input rate
-everywhere except on Fable 5.1 and Mythos 5.1, where it is 0.025× ($0.25 per Mtok
-instead of $1). On a long agentic session cache reads are most of the bill, so the
-exact model matters. Sonnet 5 is priced at its $2/$10 launch rate, which Anthropic
-made permanent.
+everywhere except on Opus 5.5, where it is 0.05× ($0.20 per Mtok), and on Fable 5.1
+and Mythos 5.1, where it is 0.025× ($0.25 per Mtok instead of $1). On a long agentic
+session cache reads are most of the bill, so the exact model matters. Opus 5.5 is
+cheaper than Opus 5 ($4/$20 per Mtok instead of $5/$25); Sonnet 5 and 5.5 are $2/$10.
+Haiku 5.5 has two rate cards picked per request by prompt size (uncached input plus
+cache reads and writes): $0.10/$0.50 up to 100k tokens, $0.50/$2.50 above it.
 
 Fast mode is priced correctly: messages carry `usage.speed`, and on the models that
-support it fast mode bills at **double** the standard rate ($10/$50 per Mtok on Opus 5
-instead of $5/$25). Web searches are counted too — they're billed per request on top of
+support it fast mode bills at **double** the standard rate ($8/$40 per Mtok on Opus 5.5
+instead of $4/$20, $10/$50 on Opus 5). Web searches are counted too — they're billed per request on top of
 tokens, so a search‑heavy day is more expensive than its token count suggests.
 
 Important:
@@ -450,7 +452,7 @@ parsing is updated. Everything else in the script keeps working.
 The model segment is future‑proof — you rarely need to touch the script when Anthropic
 ships a new model:
 
-- **A new version of a known family** (e.g. `claude-opus-5`, `claude-sonnet-6`) works
+- **A new version of a known family** (e.g. `claude-opus-6`, `claude-sonnet-6`) works
   automatically: right family color, and the version is parsed from the id.
 - **A brand‑new family** (a new name) still renders automatically — the label comes from
   Claude Code's `model.display_name`, the version from the id, and it gets a neutral default
@@ -459,7 +461,7 @@ ships a new model:
 - **Pricing** for the `today ≈$` estimate falls back to a default rate for an unrecognized
   model until you add its rate to `model_rates()` — API prices aren't part of the statusline
   data, so they can't be detected automatically. The cache‑read multiplier lives there too:
-  0.1× of the input rate by default, 0.025× for the Fable 5.1 generation.
+  0.1× of the input rate by default, 0.05× for Opus 5.5, 0.025× for the Fable 5.1 generation.
 
 ## Notes & limitations
 

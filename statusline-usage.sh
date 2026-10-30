@@ -32,7 +32,7 @@ command -v python3 >/dev/null 2>&1 || {
 
 # Single source of truth for the version; the GitHub release workflow checks it
 # against package.json and the git tag. Exported so the Python side can read it.
-export STATUSLINE_VERSION="1.0.3"
+export STATUSLINE_VERSION="1.0.4"
 
 CONF_PATH="${CLAUDE_USAGE_CONF:-$HOME/.claude/statusline-usage.conf}"
 
@@ -1183,43 +1183,49 @@ def build_warnings(meters, remote, now, d, eom_over=None):
 
 # ---- spend reconstruction ---------------------------------------------------
 # Per-model $/token (input, output, cache read). Cache read = 0.1x input, except
-# Fable 5.1 / Mythos 5.1 where it is 0.025x ($0.25/Mtok); cache write = 1.25x (5m)
-# / 2x (1h) input everywhere. Standard sticker rates; a reconstruction, so it
-# will be close to but not identical to Claude Code cost.total_cost_usd.
+# Opus 5.5 at 0.05x ($0.20/Mtok) and Fable 5.1 / Mythos 5.1 at 0.025x ($0.25/Mtok);
+# cache write = 1.25x (5m) / 2x (1h) input everywhere. Standard sticker rates; a
+# reconstruction, so it will be close to but not identical to Claude Code
+# cost.total_cost_usd.
 SEARCH_COST = 10.0 / 1000    # web search is billed per request, on top of tokens
 
-def model_rates(model, speed=None):
+def model_rates(model, speed=None, prompt=0):
     m = (model or "").lower()
     def per(i, o, read=0.1): return (i / 1e6, o / 1e6, i * read / 1e6)
     if "haiku-3-5" in m or "haiku-3.5" in m: return per(0.80, 4.0)
     if "haiku-3" in m:                       return per(0.25, 1.25)
+    if "haiku-5" in m:
+        # Two rate cards, picked by the whole prompt (uncached + cache read + cache
+        # write): $0.10/$0.50 up to 100k tokens, five times that above.
+        return per(0.50, 2.50) if prompt > 100_000 else per(0.10, 0.50)
     if "haiku" in m:                         return per(1.0, 5.0)   # haiku 4.5
     if "fable" in m or "mythos" in m:
         # The original Fable 5 / Mythos 5 read the cache at the usual 0.1x; every
         # later release of the family (5.1 onward) at 0.025x.
         legacy = re.search(r"(fable|mythos)-5(?![-.\d])", m)
         return per(10.0, 50.0, 0.1 if legacy else 0.025)
-    if "sonnet-5" in m:                      return per(2.0, 10.0)  # launch price, made permanent
+    if "sonnet-5" in m:                      return per(2.0, 10.0)  # sonnet 5 / 5.5
     if "sonnet" in m:                        return per(3.0, 15.0)  # sonnet 4-4.6
     if "opus-4-1" in m or "opus-4-0" in m:   return per(15.0, 75.0)
+    # Fast mode runs the same model at double the rate where it is supported;
+    # the cache multipliers stack on top of the fast price.
+    if "opus-5-5" in m:
+        return per(8.0, 40.0, 0.05) if speed == "fast" else per(4.0, 20.0, 0.05)
     if "opus-5" in m or "opus-4-8" in m:
-        # Fast mode runs the same model at premium rates where it is supported;
-        # the cache multipliers stack on top of the fast price.
         return per(10.0, 50.0) if speed == "fast" else per(5.0, 25.0)
     return per(5.0, 25.0)                    # opus 4-4.7 and unknown models
 
 def msg_cost(usage, model):
     if not isinstance(usage, dict): return 0.0, 0
-    ir, orate, rr = model_rates(model, usage.get("speed"))
-    c  = (usage.get("input_tokens") or 0) * ir
-    c += (usage.get("output_tokens") or 0) * orate
-    c += (usage.get("cache_read_input_tokens") or 0) * rr
     cc = usage.get("cache_creation")
     if isinstance(cc, dict):
-        c += (cc.get("ephemeral_5m_input_tokens") or 0) * ir * 1.25
-        c += (cc.get("ephemeral_1h_input_tokens") or 0) * ir * 2.0
+        w5, w1 = cc.get("ephemeral_5m_input_tokens") or 0, cc.get("ephemeral_1h_input_tokens") or 0
     else:
-        c += (usage.get("cache_creation_input_tokens") or 0) * ir * 1.25
+        w5, w1 = usage.get("cache_creation_input_tokens") or 0, 0
+    inp, read = usage.get("input_tokens") or 0, usage.get("cache_read_input_tokens") or 0
+    ir, orate, rr = model_rates(model, usage.get("speed"), inp + read + w5 + w1)
+    c  = inp * ir + read * rr + w5 * ir * 1.25 + w1 * ir * 2.0
+    c += (usage.get("output_tokens") or 0) * orate
     stu = usage.get("server_tool_use")
     searches = (stu.get("web_search_requests") or 0) if isinstance(stu, dict) else 0
     return c + searches * SEARCH_COST, searches
@@ -1309,11 +1315,11 @@ def spend_all():
     cache = _read_json(cache_path) or {}
     # Day/hour stamps are local time frozen at parse time; after a timezone change
     # (travel, DST) old entries would silently mix two clocks — invalidate instead.
-    # The version bumps whenever the rate table changes (v5: Fable 5.1 cache reads),
+    # The version bumps whenever the rate table changes (v6: Opus 5.5, Haiku 5.5),
     # so cached dollar totals are never left at stale prices.
     tz_off = time.localtime().tm_gmtoff
     entries = cache.get("files", {}) \
-        if cache.get("version") == 5 and cache.get("tz") == tz_off else {}
+        if cache.get("version") == 6 and cache.get("tz") == tz_off else {}
 
     new_entries, dirty = {}, False
     for path in files:
@@ -1361,7 +1367,7 @@ def spend_all():
     # few KB of tail next time. New/removed files always write through.
     if len(new_entries) != len(entries) or \
             (dirty and time.time() - (cache.get("written_at") or 0) > 5):
-        _write_json(cache_path, {"version": 5, "tz": tz_off,
+        _write_json(cache_path, {"version": 6, "tz": tz_off,
                                  "written_at": time.time(), "files": new_entries})
     return out
 
@@ -1610,8 +1616,8 @@ def run_doctor():
     size = sum(os.path.getsize(f) for f in files if os.path.exists(f))
     line(ok if files else bad, "transcripts", f"{len(files)} files, {size / 1e6:.0f} MB")
     cc = _read_json(os.path.join(HOME, ".usage-cost-cache.json")) or {}
-    if cc.get("version") == 5:
-        line(ok, "cost cache", f"v5, {len(cc.get('files', {}))} files tracked")
+    if cc.get("version") == 6:
+        line(ok, "cost cache", f"v6, {len(cc.get('files', {}))} files tracked")
     else:
         line(na, "cost cache", f"version {cc.get('version', 'missing')} — next render re-reads everything once")
     try:
@@ -2129,7 +2135,7 @@ def _sample_payload():
     cwd = os.environ.get("TUI_CWD") or os.getcwd()
     return {
         "session_name": "usage statusline",
-        "model": {"id": "claude-opus-5[1m]", "display_name": "Opus 5"},
+        "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
         "effort": {"level": "high"},
         "cwd": cwd,
         "workspace": {"current_dir": cwd, "project_dir": cwd},
@@ -2641,7 +2647,7 @@ import json, os, sys, time
 now = time.time()
 print(json.dumps({
     "session_name": "usage statusline",
-    "model": {"id": "claude-opus-5[1m]", "display_name": "Opus 5"},
+    "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
     "effort": {"level": "high"},
     "cwd": sys.argv[1],
     "workspace": {"current_dir": sys.argv[1], "project_dir": sys.argv[1]},
