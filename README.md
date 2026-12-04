@@ -605,6 +605,7 @@ ships a new model:
 | `statusline-usage.sh` | The statusline script (Bash wrapper around inline `python3`), plus `--configure`. |
 | `install.sh` | One‑command installer; runs the configurator (first run: the profile question). Never rewrites a `settings.json` it can't parse. |
 | `README.md` | This file. |
+| `CHANGELOG.md` | What changed in every release. |
 | `screenshot.png` | Hero screenshot: the statusline in a live Claude Code session. |
 | `configurator.png` | The full-screen `--configure` editor. |
 | `themes.png` | `--preview` gallery of all thirteen themes. |
