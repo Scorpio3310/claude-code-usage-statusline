@@ -5,6 +5,11 @@ name: Publish to npm
 # with this repo and workflow filename. The very first version has to be
 # published manually (the publisher can only be configured on an existing
 # package); every tag after that ships from here, with provenance.
+#
+# After npm, the same run creates the GitHub release for the tag. Its notes are
+# the tag's section of CHANGELOG.md and its title is the tagged commit's subject
+# ("v1.0.5 — …"). A tag without a CHANGELOG.md section fails before anything is
+# published.
 
 on:
   push:
@@ -12,8 +17,8 @@ on:
       - "v*"
 
 permissions:
-  contents: read
-  id-token: write
+  contents: write   # create the GitHub release
+  id-token: write   # npm trusted publishing
 
 jobs:
   publish:
@@ -40,5 +45,26 @@ jobs:
             exit 1
           }
 
+      - name: CHANGELOG.md must have a section for the tag
+        run: |
+          python3 .github/scripts/release-notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md" || {
+            echo "::error::add a '## $GITHUB_REF_NAME — <date>' section to CHANGELOG.md before tagging"
+            exit 1
+          }
+          cat "$RUNNER_TEMP/notes.md"
+
       - name: Publish
         run: npm publish --access public
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="$(git log -1 --format=%s)"
+          case "$TITLE" in "$GITHUB_REF_NAME"*) ;; *) TITLE="$GITHUB_REF_NAME" ;; esac
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+              --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

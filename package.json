@@ -9,6 +9,7 @@
     "statusline-usage.sh",
     "install.sh",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "repository": {

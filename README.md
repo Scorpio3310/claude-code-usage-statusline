@@ -610,7 +610,8 @@ ships a new model:
 | `configurator.png` | The full-screen `--configure` editor. |
 | `themes.png` | `--preview` gallery of all thirteen themes. |
 | `package.json` | npm packaging (`npx claude-usage-statusline` runs `install.sh`). |
-| `.github/workflows/publish.yml` | Publishes to npm when a `v*` tag is pushed (checks tag = package.json = script version first). |
+| `.github/workflows/publish.yml` | On a `v*` tag: checks tag = package.json = script version and that `CHANGELOG.md` has a section for it, publishes to npm, then creates the GitHub release from that section. |
+| `.github/scripts/release-notes.py` | Extracts one version's notes from `CHANGELOG.md` for the release. |
 | `LICENSE` | MIT license. |
 
 ## License
