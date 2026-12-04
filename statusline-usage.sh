@@ -19,7 +19,7 @@
 # The only other network touch is a daily new-version check (UPDATE=off disables it).
 #
 # Configure with:  bash statusline-usage.sh --configure     (full-screen live editor)
-# Preview themes:  bash statusline-usage.sh --preview [theme] [palette]
+# Preview themes:  bash statusline-usage.sh --preview [theme] [palette] [plan|api|local]
 # Health check:    bash statusline-usage.sh --doctor
 # Spend history:   bash statusline-usage.sh --report [--projects]
 # Presets:         bash statusline-usage.sh --save-preset/--preset/--presets
@@ -32,7 +32,7 @@ command -v python3 >/dev/null 2>&1 || {
 
 # Single source of truth for the version; the GitHub release workflow checks it
 # against package.json and the git tag. Exported so the Python side can read it.
-export STATUSLINE_VERSION="1.0.4"
+export STATUSLINE_VERSION="1.0.5"
 
 CONF_PATH="${CLAUDE_USAGE_CONF:-$HOME/.claude/statusline-usage.conf}"
 
@@ -44,13 +44,13 @@ HOME = os.path.expanduser("~/.claude")
 _MODE = os.environ.get("USAGE_MODE", "render")
 VERSION = os.environ.get("STATUSLINE_VERSION", "0")   # exported by the bash head
 
-if _MODE in ("render", "preview"):
+if _MODE == "render":
     try:
         d = json.load(sys.stdin)
     except Exception:
         sys.exit(0)
 else:
-    d = {}                                    # doctor/report/themes don't read a payload
+    d = {}                    # preview builds its sample at the end; the rest need none
 
 # ---- configuration ------------------------------------------------------------
 # Everything the renderer needs is derived from one flat dict of strings, so the same
@@ -62,12 +62,13 @@ DEFAULTS = {
     "THEME": "plain", "PALETTE": "default", "LINES": "2", "STYLE": "adaptive",
     "THRESHOLD": "80", "NOTICE": "50", "RESET": "auto",
     "SEGMENTS": "model,effort,5h,7d,quota,budget,ctx,time",
-    "LINE2": "session,today,models,month,eom,credits,warn",
+    "LINE2": "session,local,today,models,month,eom,credits,warn",
     "GIT": "branch", "REMOTE": "0", "NOTIFY": "off", "REMOTE_DEBUG": "0",
     "ICONS": "unicode", "RULE": "0", "BAR": "theme", "BARW": "8",
     "BUDGET_MONTH": "0", "BUDGET_DAY": "0", "CMD": "", "CMD_TTL": "30",
     "BAR_HEAT": "0", "FRAME": "round", "FRAME_TITLE": "off",
     "FRAME_COLOR": "dim", "TINT": "off", "MARGIN": "0", "UPDATE": "notify",
+    "PROVIDER": "auto", "LOCAL_REF": "sonnet",
 }
 ENV_ALIASES = {"REMOTE": ("FABLE",), "REMOTE_DEBUG": ("FABLE_DEBUG",)}
 
@@ -153,11 +154,13 @@ FRAMES = {"round":  ("╭", "─", "╮", "╰", "╯", "│", "┤", "├"),
 
 ICONS = {
     "unicode": {"model": "⚡", "git": "⑂", "dir": "📁", "time": "⏱",
-                "search": "🔍", "warn": "⚠", "pr": "#", "fast": "⚡"},
+                "search": "🔍", "warn": "⚠", "pr": "#", "fast": "⚡",
+                "local": "⌂", "remote": ""},
     "nerd":    {"model": "", "git": "", "dir": "", "time": "",
-                "search": "", "warn": "", "pr": "", "fast": ""},
+                "search": "", "warn": "", "pr": "", "fast": "",
+                "local": "\uf015", "remote": "\uf0c2"},
     "none":    {"model": "", "git": "", "dir": "", "time": "", "search": "",
-                "warn": "!", "pr": "#", "fast": ""},
+                "warn": "!", "pr": "#", "fast": "", "local": "", "remote": ""},
 }
 
 # Palettes remap the hues, never the meaning: the green-amber-red scale stays a scale.
@@ -180,6 +183,10 @@ PALETTES = {
     "catppuccin": {"red": 211, "amber": 216, "green": 151, "brand": 183, "money": 116,
                 "dim": 245, "purple": 147, "blue": 111, "tan": 223},
 }
+
+# What local tokens would have cost on Claude — the "saved" counterfactual.
+REF_MODELS = {"sonnet": ("claude-sonnet-5-5", "Sonnet"), "opus": ("claude-opus-5-5", "Opus"),
+              "haiku": ("claude-haiku-5-5", "Haiku"), "fable": ("claude-fable-5-2", "Fable")}
 
 # Meter bar styles — an axis of their own; "theme" keeps each theme's native pair.
 BARS = {"boxes": ("▉", "░"), "slant": ("▰", "▱"), "shade": ("█", "▒"),
@@ -299,6 +306,13 @@ def apply_config(conf):
     UPDATE = s("UPDATE").lower()
     if UPDATE not in ("notify", "auto", "off"):
         UPDATE = "notify"
+    global PROVIDER, LOCAL_REF
+    PROVIDER = s("PROVIDER").lower()
+    if PROVIDER not in ("auto", "anthropic", "local"):
+        PROVIDER = "auto"
+    LOCAL_REF = s("LOCAL_REF").lower()
+    if LOCAL_REF not in REF_MODELS and LOCAL_REF != "off":
+        LOCAL_REF = "sonnet"
 
     p = PALETTES[PALETTE]
     C_RED, C_AMBER, C_GREEN = p["red"], p["amber"], p["green"]
@@ -341,7 +355,9 @@ if not WIDTH:
 PRIO = {"spark": 10, "update": 11, "title": 12, "dir": 15, "cmd": 16, "vim": 17, "agent": 18, "search": 20, "effort": 22, "proj": 24, "pr": 25,
         "cache": 28, "git": 30, "time": 35, "burn": 45, "ctx": 40, "eom": 48, "month": 50,
         "session": 60, "credits": 65, "today": 80, "model": 95, "meter": 92,
-        "warn": 99, "hint": 99}
+        "warn": 99, "hint": 99, "lbadge": 89, "local": 78, "tps": 27, "saved": 26}
+LOCAL_PRIO = {"local": 86, "tps": 76, "saved": 70, "cache": 52, "today": 46,
+              "month": 42, "eom": 38}
 
 def seg(key, text, color=None, suffix="", prio=None):
     return {"key": key, "text": text, "color": color, "suffix": suffix,
@@ -504,7 +520,11 @@ def zone_color(meters):
     return color_for(max((m["pct"] for m in meters), default=0.0))
 
 def model_color(d):
-    mid = ((d.get("model") or {}).get("id") or "").lower()
+    md = d.get("model") or {}
+    raw = (md.get("id") or "").strip()
+    if raw and not is_claude(raw):
+        return LOCAL_COLORS.get(local_label(raw, md.get("display_name") or "")[1], C_TAN)
+    mid = canon_model(raw)
     for key in ("fable", "mythos", "sonnet", "haiku", "opus"):
         if key in mid:
             return MODEL_COLORS["fable" if key == "mythos" else key]
@@ -578,7 +598,10 @@ def money(v):
     return f"${v:,.2f}" if abs(v) < 100 else f"${v:,.0f}"
 
 def tokens(n):
-    if n >= 1000000: return f"{n / 1000000:.0f}M".replace(".0M", "M")
+    # 1.4M / 12M / 262k — one decimal only where it carries information
+    if n >= 1000000:
+        return (f"{n / 1e6:.1f}".rstrip("0").rstrip(".") if n < 10_000_000
+                else f"{n / 1e6:.0f}") + "M"
     if n >= 1000:    return f"{n // 1000}k"
     return str(n)
 
@@ -587,29 +610,189 @@ FAMILIES = (("fable", "Fable"), ("mythos", "Fable"), ("sonnet", "Sonnet"),
             ("haiku", "Haiku"), ("opus", "Opus"))
 
 def model_family(model):
-    m = (model or "").lower()
+    m = canon_model(model)
     for key, name in FAMILIES:
         if key in m:
             return name
     return "other"
 
+# Local / third-party models: a short label, the family's identity color and the
+# quantization, parsed from whatever id the server reports — oMLX "Qwen4-35B-A3B-oQ6e-mtp",
+# Ollama "qwen3-coder:30b-a3b-q4_K_M", LM Studio "qwen/qwen3-coder-30b", GGUF files,
+# mlx-community repos, OpenRouter "z-ai/glm-4.6". Colors avoid the severity scale and
+# the Claude family hues.
+LOCAL_FAMILIES = (
+    ("nemotron", r"nemotron", 142), ("deepseek", r"deepseek", 63),
+    ("qwen", r"qwen|qwq", 44), ("glm", r"glm|z-ai/|zai-org/|zhipu", 36),
+    ("kimi", r"kimi|moonshot", 146), ("gemma", r"gemma|gemini", 38),
+    ("llama", r"(?<!o)llama", 212),
+    ("mistral", r"mi(?:ni)?stral|mixtral|devstral|magistral|codestral|pixtral|voxtral", 227),
+    ("gpt-oss", r"gpt", 254), ("phi", r"(?:^|[/:_\-\s])phi", 218),
+    ("minimax", r"minimax", 198), ("granite", r"granite", 109),
+)
+LOCAL_COLORS = dict([(f, c) for f, _, c in LOCAL_FAMILIES] + [("other", 250)])
+LABEL_MAX = 22
+QUANT_RX = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"o(?P<oq>q\d+(?:\.\d+)?)e?"                    # oMLX  oQ4e, oQ3.5e
+    r"|(?:ud-)?(?P<gg>[it]?q\d)(?:_[a-z0-9]+)*"     # GGUF  Q4_K_M, IQ2_XXS, UD-Q4_K_XL
+    r"|(?P<mlx>\d+(?:\.\d+)?)[-_]?bits?"            # MLX   4bit, 8-bit
+    r"|(?P<fmt>mxfp4|nvfp4|fp8|fp16|bf16|f16|f32|fp32|int4|int8|w4a16|w8a8)"
+    r"|(?P<how>qat|awq|gptq|dwq|exl2|exl3|bnb)"     # a method without a bit count
+    r")(?![a-z0-9])", re.I)
+L_NOISE = {"instruct", "it", "chat", "gguf", "mlx", "hf", "latest", "cloud", "free",
+           "mtp", "ud", "imatrix", "i1", "nitro", "floor", "online", "extended", "beta",
+           "distill", "unsloth", "lmstudio", "community"}
+L_ORGS = {"meta", "nvidia", "ibm", "microsoft", "google", "openai", "mistralai",
+          "moonshotai", "zai", "ai", "org", "thudm", "minimaxai"}
+L_CANON = {"qwen": "Qwen", "qwq": "QwQ", "deepseek": "DeepSeek", "glm": "GLM",
+           "kimi": "Kimi", "gemma": "Gemma", "gemini": "Gemini", "llama": "Llama",
+           "codellama": "CodeLlama", "mistral": "Mistral", "mixtral": "Mixtral",
+           "devstral": "Devstral", "magistral": "Magistral", "codestral": "Codestral",
+           "ministral": "Ministral", "pixtral": "Pixtral", "gpt-oss": "gpt-oss",
+           "gpt": "GPT", "phi": "Phi", "minimax": "MiniMax", "granite": "Granite",
+           "nemotron": "Nemotron", "olmo": "OLMo", "smollm": "SmolLM", "vl": "VL",
+           "moe": "MoE", "exp": "Exp"}
+L_GLUED = {"qwen", "qwq", "gpt"}                     # Qwen3 stays glued; llama3.3 splits
+L_SIZE  = re.compile(r"(?:\d+x)?\d+(?:\.\d+)?[bmtk]|e\d+(?:\.\d+)?b", re.I)
+L_ACT   = re.compile(r"a\d+(?:\.\d+)?b|\d+e", re.I)   # A3B active / 16E experts
+L_VER   = re.compile(r"v?\d+(?:\.\d+)*[a-z]?|[a-z]\d+(?:\.\d+)*", re.I)
+
+def _lcase(t, family):
+    lt = t.lower()
+    if lt in L_CANON:
+        return L_CANON[lt]
+    if L_SIZE.fullmatch(t) or L_ACT.fullmatch(t):
+        return t.upper().replace("X", "x")           # 8x7B
+    if re.fullmatch(r"v\d+(?:\.\d+)*", lt):            # DeepSeek V3.1, Nemotron v2
+        return ("V" if family == "deepseek" else "v") + lt[1:]
+    if re.fullmatch(r"[a-z]\d+(?:\.\d+)*", lt):        # K2, R1, M2
+        return lt.upper()
+    if t.islower():
+        m = re.match(r"([a-z]+)(.*)", t)
+        if m:
+            return L_CANON.get(m.group(1), m.group(1).capitalize()) + m.group(2)
+    return t
+
+def _ltrim(s):
+    return s if len(s) <= LABEL_MAX else s[:LABEL_MAX - 1] + "…"
+
+def local_label(model_id, display_name=""):
+    """Raw model id -> (label, family, quant). label is never empty; quant may be ""."""
+    mid = (model_id or "").strip()
+    disp = re.sub(r"\s*\([^)]*\)\s*$", "", (display_name or "").strip())
+    src = mid or disp
+    if not src:
+        return ("?", "other", "")
+    low = (mid + " " + disp).lower()
+    family = next((f for f, rx, _ in LOCAL_FAMILIES if re.search(rx, low)), "other")
+    s = re.sub(r"\[[^\]]*\]", "", src).strip()
+    s = re.sub(r"\.(?:gguf|safetensors|bin|pt)$", "", s, flags=re.I)
+    s = re.sub(r"-\d{5}-of-\d{5}", "", s)
+    name, _, tag = s.partition(":")                    # ollama size tag / OpenRouter :free
+    name = name.rstrip("/").rsplit("/", 1)[-1] or name
+    base = name + ("-" + tag if tag else "")
+    quant, method = "", ""
+    for m in QUANT_RX.finditer(base):
+        if m.group("oq") or m.group("mlx"):
+            quant = quant or "Q" + (m.group("oq") or "q" + m.group("mlx"))[1:]
+        elif m.group("gg") or m.group("fmt"):
+            quant = quant or (m.group("gg") or m.group("fmt")).upper()
+        else:
+            method = method or m.group("how").upper()
+    quant = quant or method
+    if disp and disp != mid and " " in disp and "/" not in disp and len(disp) <= LABEL_MAX:
+        return (disp, family, quant)                   # a human display name beats a parse
+    s = QUANT_RX.sub("-", base)
+    s = re.sub(r"(?<=\d)_(?=\d)", ".", s)              # nvidia "3_3" -> "3.3"
+    s = re.sub(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", "", s)
+    out, raw, dropped, skip_ver = [], [], [], False
+    for t in re.findall(r"gpt-oss|gpt-\d[\w.]*|[^-_\s]+", s, re.I):
+        lt = t.lower()
+        if skip_ver:
+            skip_ver = False
+            if re.fullmatch(r"\d+(?:\.\d+)*", t):
+                continue
+        if lt in L_NOISE or lt in L_ORGS or re.fullmatch(r"\d{4}(?:\d{2}){0,2}", t):
+            dropped.append(lt)
+            continue
+        if family in ("deepseek", "nemotron") and re.fullmatch(r"(?:llama|qwen)[\d.]*", lt):
+            skip_ver = True                            # R1-Distill-Qwen-32B, Llama-3.1-Nemotron
+            continue
+        raw.append(t)
+        m = re.fullmatch(r"([a-z]{3,})(\d+(?:\.\d+)*[a-z]?)", t, re.I)
+        parts = [m.group(1), m.group(2)] if m and m.group(1).lower() not in L_GLUED else [t]
+        for p in parts:
+            if out and out[-1].isalpha() and p.lower().startswith(out[-1].lower()):
+                out[-1] = p                            # bartowski "Qwen_Qwen3"
+            else:
+                out.append(p)
+    if len(out) == 1 and dropped and dropped[0] in ("chat", "instruct"):
+        out.append(dropped[0])                         # deepseek-chat -> DeepSeek Chat
+    out = [_lcase(t, family) for t in out]
+    parts, size_i = [], None
+    for t in out:
+        if parts and size_i == len(parts) - 1 and L_ACT.fullmatch(t) and "-" not in parts[-1]:
+            parts[-1] += "-" + t
+        else:
+            if size_i is None and L_SIZE.fullmatch(t):
+                size_i = len(parts)
+            parts.append(t)
+    if not parts or (family == "other" and size_i is None):
+        return (_ltrim("-".join(raw) or name or src), family, quant)   # unknown shape
+    rx = dict((f, r) for f, r, _ in LOCAL_FAMILIES).get(family)
+    fam_i = next((i for i, p in enumerate(parts) if rx and re.search(rx, p.lower())), 0)
+    keep = {fam_i, size_i}
+    if fam_i + 1 < len(parts) and fam_i + 1 != size_i and L_VER.fullmatch(parts[fam_i + 1]):
+        keep.add(fam_i + 1)
+    label = lambda: " ".join(p for p in parts if p)
+    # Too long: shed words after the size, the expert count, variant words before
+    # the size, then the active-parameter count — never family, version or size.
+    after = [i for i in reversed(range(len(parts))) if size_i is not None and i > size_i]
+    before = [i for i in reversed(range(len(parts)))
+              if (size_i is None or i < size_i) and i not in keep]
+    steps = ([("drop", i) for i in after] + [("cut", r"-\d+E$")]
+             + [("drop", i) for i in before] + [("cut", r"-A[\d.]+B$")])
+    for kind, arg in steps:
+        if len(label()) <= LABEL_MAX:
+            break
+        if kind == "drop":
+            parts[arg] = ""
+        elif size_i is not None:
+            parts[size_i] = re.sub(arg, "", parts[size_i])
+    return (_ltrim(label()) or _ltrim(name or src), family, quant)
+
 def model_seg(d):
     md   = d.get("model") or {}
-    mid  = (md.get("id") or "").lower()
+    raw  = (md.get("id") or "").strip()
+    mid  = raw.lower()
     disp = (md.get("display_name") or "").strip()
     col  = model_color(d)
+    icon = (IC["model"] + " ") if IC["model"] else ""
+
+    if raw and not is_claude(raw):
+        # Local / third-party: a short readable name in the family's color; the
+        # quantization rides along dimmed. No ·1M tag — the ctx segment states the
+        # window, and for these models it is whatever Claude Code was told.
+        label, _, quant = local_label(raw, disp)
+        return seg("model", icon + label, col, (" " + quant) if quant else "")
 
     label = disp
+    cmid = canon_model(mid)
     if not label:
-        m = re.search(r"claude-([a-z]+)", mid)
+        m = re.search(r"claude-([a-z]+)", cmid)
         label = m.group(1).capitalize() if m else (mid or "?")
     # "Opus 5 (1M context)" -> "Opus 5"; the marker comes back as a compact ·1M below
     label = re.sub(r"\s*\([^)]*(?:1m|context)[^)]*\)\s*$", "", label, flags=re.I).strip()
-    mm = re.search(r"claude-[a-z]+-(\d+(?:-\d+)?)", mid)
+    mm = re.search(r"claude-[a-z]+-(\d+(?:-\d{1,2}(?!\d))?)", cmid)
     if mm:
         ver = mm.group(1).replace("-", ".")
         if ver not in label:
             label += " " + ver
+    if len(label) > 24:
+        # an ARN or a gateway alias: the tail is the readable part, and it keeps an
+        # AWS account id off the screen
+        label = "…" + re.split(r"[/:]", label)[-1][-23:]
 
     # An oversized window arrives three ways: a "[1m]" id tag, a "(1M context)"
     # display suffix, or the window size itself. Size wins the label, so a future
@@ -620,8 +803,103 @@ def model_seg(d):
     big  = tokens(size) if size >= 1000000 else (tag.group(1) + "M" if tag else "")
     if big and big.lower() not in label.lower():
         label += "·" + big
-    icon = (IC["model"] + " ") if IC["model"] else ""
     return seg("model", icon + label, col)
+
+# ---- provider: where this session's requests go ------------------------------
+# Claude Code puts no provider in the payload, but the statusline inherits its
+# environment. The base URL's host decides local vs third-party; the model id decides
+# whether the session is Claude at all. The desktop app sets ANTHROPIC_BASE_URL even
+# for first-party sessions, so it is the host that counts, never the variable's presence.
+LOCAL_PORTS = {11434: "Ollama", 1234: "LM Studio", 9931: "llama.cpp", 4000: "LiteLLM",
+               3456: "CCR"}
+
+def _truthy(v):
+    return str(v or "").strip().lower() not in ("", "0", "false", "no", "off")
+
+def _host_is_local(host):
+    import ipaddress
+    h = (host or "").strip("[]").lower()
+    if not h:
+        return False
+    if h == "localhost" or h.endswith((".localhost", ".local", ".lan", ".home.arpa",
+                                       ".internal", ".ts.net")) or ("." not in h and ":" not in h):
+        return True
+    try:
+        return not ipaddress.ip_address(h).is_global  # loopback, RFC1918, CGNAT/Tailscale, ::1
+    except ValueError:
+        return False
+
+def _omlx_port():
+    # oMLX keeps its server port in settings.json; only that key is read.
+    base = os.environ.get("OMLX_BASE_PATH") or os.path.expanduser("~/.omlx")
+    try:
+        with open(os.path.join(base, "settings.json")) as fh:
+            return int(((json.load(fh) or {}).get("server") or {}).get("port") or 0), base
+    except Exception:
+        return 0, base
+
+def provider_info(d):
+    """kind: anthropic | local | remote; plus host/port/server name and whether a
+    Claude.ai subscription can be behind this session (rate_limits, REMOTE)."""
+    from urllib.parse import urlsplit
+    url = (d.get("_base_url") or os.environ.get("ANTHROPIC_BASE_URL") or "").strip()
+    cloud = next((n for n, v in (("Bedrock", "CLAUDE_CODE_USE_BEDROCK"),
+                                 ("Vertex", "CLAUDE_CODE_USE_VERTEX"),
+                                 ("Foundry", "CLAUDE_CODE_USE_FOUNDRY"))
+                  if _truthy(os.environ.get(v))), "")
+    host, port = "", 0
+    if url:
+        try:
+            u = urlsplit(url if "://" in url else "http://" + url)
+            host, port = (u.hostname or ""), (u.port or 0)
+        except ValueError:
+            host = ""
+    if cloud:
+        kind = "remote"
+    elif not host or host == "anthropic.com" or host.endswith(".anthropic.com"):
+        kind = "anthropic"
+    elif _host_is_local(host):
+        kind = "local"
+    else:
+        kind = "remote"
+    server = cloud
+    if kind == "local":
+        op, base = _omlx_port()
+        if port and port == op:
+            server = "oMLX"
+        else:
+            server = LOCAL_PORTS.get(port, "")
+    mid = ((d.get("model") or {}).get("id") or "").strip()
+    claude = is_claude(mid) if mid else True
+    override = PROVIDER
+    local_ui = (override == "local") or (override == "auto" and not claude)
+    if override == "anthropic":
+        local_ui = False
+    key_auth = bool(d.get("_api_key") or os.environ.get("ANTHROPIC_API_KEY")
+                    or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    return {"kind": kind, "host": host, "port": port, "server": server,
+            "claude": claude, "local_ui": local_ui,
+            # rate_limits and the OAuth usage endpoint only exist for a Claude.ai login
+            # talking to Anthropic directly
+            "plan": kind == "anthropic" and claude and not key_auth and not local_ui,
+            "quiet": _truthy(os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))}
+
+def provider_seg(prov):
+    # The badge after a local / third-party model: where the tokens come from.
+    if prov["claude"] and not prov["local_ui"]:
+        return None                           # Claude, wherever it runs: nothing to add
+    host, port, name = prov["host"], prov["port"], prov["server"]
+    if prov["kind"] == "remote":
+        icon = IC.get("remote", "")
+        where = name or re.sub(r"^(?:api|www)\.", "", host) or "gateway"
+        return seg("lbadge", (icon + " " if icon else "via ") + where, C_DIM)
+    icon = IC.get("local", "")
+    loopback = (not host) or host in ("localhost", "::1") or host.startswith("127.")
+    if loopback:
+        where = name or ("local" + (f" :{port}" if port else ""))
+    else:                                     # a LAN box: say which one
+        where = (name + " " if name else "") + host + (f":{port}" if port else "")
+    return seg("lbadge", (icon + " " if icon else "") + where, C_GREEN)
 
 # ---- git (branch is free; the dirty count refreshes in the background) -------
 GIT_CACHE = os.path.join(HOME, ".usage-git-cache.json")
@@ -947,8 +1225,10 @@ def refresh_remote_cache():
     _write_json(RCACHE, {"version": 2, "fetched_at": now, "retry_after": 0,
                          "reading_at": now, **parsed})
 
-def remote_state():
-    if not REMOTE:
+def remote_state(prov=None):
+    # Only a Claude.ai login talking to Anthropic has quotas to fetch; a local or
+    # gateway session must not show (or spend a request on) some other account's.
+    if not REMOTE or (prov and (not prov["plan"] or prov["quiet"])):
         return {}
     try:
         c = _read_json(RCACHE) or {}
@@ -1005,7 +1285,10 @@ def refresh_update_cache():
             pass
 
 def update_available():
-    if UPDATE == "off" or MODE != "render":
+    # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC (set by e.g. `omlx launch claude` and
+    # offline setups) counts as UPDATE=off.
+    if UPDATE == "off" or MODE != "render" or \
+            _truthy(os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")):
         return None
     try:
         c = _read_json(UCACHE) or {}
@@ -1133,6 +1416,9 @@ def compact_left(d):
     size, used = cw.get("context_window_size") or 0, cw.get("total_input_tokens") or 0
     if not size or not used:
         return None                           # no size in the payload: don't guess
+    mid = ((d.get("model") or {}).get("id") or "").strip()
+    if mid and not is_claude(mid):
+        return None                           # the reserve math is Claude's; see local_ctx_warn
     return (size - COMPACT_RESERVE) - used
 
 def eta_to_limit(m, now):
@@ -1179,55 +1465,128 @@ def build_warnings(meters, remote, now, d, eom_over=None):
     left = compact_left(d)
     if left is not None and left <= COMPACT_BAND:
         out.append("auto-compact now" if left <= 0 else f"auto-compact in ~{tokens(left)} tokens")
+    lw = local_ctx_warn(d)
+    if lw:
+        out.append(lw)
     return out[:2]
+
+def local_ctx_warn(d):
+    # A local model's real limit is often memory, not the window Claude Code assumes,
+    # and Claude Code's percentage is already relative to its compaction window.
+    mid = ((d.get("model") or {}).get("id") or "").strip()
+    try:
+        p = float((d.get("context_window") or {}).get("used_percentage"))
+    except (TypeError, ValueError):
+        return None
+    if not mid or is_claude(mid) or p < TH:
+        return None
+    return f"ctx {p:.0f}% — /compact soon"
 
 # ---- spend reconstruction ---------------------------------------------------
 # Per-model $/token (input, output, cache read). Cache read = 0.1x input, except
-# Opus 5.5 at 0.05x ($0.20/Mtok) and Fable 5.1 / Mythos 5.1 at 0.025x ($0.25/Mtok);
-# cache write = 1.25x (5m) / 2x (1h) input everywhere. Standard sticker rates; a
-# reconstruction, so it will be close to but not identical to Claude Code
-# cost.total_cost_usd.
+# Opus 5.5 / Sonnet 5.5 at 0.05x and Fable / Mythos 5.1+ at 0.025x ($0.25/Mtok on
+# 5.1, $0.20 on 5.2); cache write = 1.25x (5m) / 2x (1h) input everywhere. Standard
+# sticker rates; a reconstruction, so it will be close to but not identical to
+# Claude Code cost.total_cost_usd.
+#
+# Only Claude is priced. Anything else in a transcript — a Qwen on oMLX, a model
+# behind Ollama / LM Studio / llama.cpp, a DeepSeek or GLM through a gateway — costs
+# $0 here and is counted as tokens instead: local inference is free, and a third-party
+# bill is not ours to guess. (Before v1.0.5 they were priced as Opus.)
 SEARCH_COST = 10.0 / 1000    # web search is billed per request, on top of tokens
+TIER_PROMPT = 100_000        # Haiku 5.5's second rate card starts above this prompt size
+
+def canon_model(m):
+    # One spelling for every route to the same Claude model: Bedrock
+    # ("us.anthropic.claude-opus-5-5-v1:0"), Vertex ("claude-opus-5-5@20261101"),
+    # OpenRouter ("anthropic/claude-opus-5.5"), claude-code-router ("prov,model"),
+    # dated snapshots and the "[1m]" tag all reduce to "claude-opus-5-5".
+    m = re.sub(r"\[\d+m\]$", "", (m or "").lower().strip())
+    m = m.rsplit("/", 1)[-1].rsplit(",", 1)[-1]
+    m = re.sub(r"^(?:[a-z][a-z-]{1,9}\.)?anthropic\.", "", m)   # us. eu. us-gov. global.
+    m = re.sub(r":[a-z][a-z-]*$", "", m)                       # OpenRouter ":thinking"
+    m = re.sub(r"-v\d+(?::\d+)?$", "", m)
+    m = re.sub(r"[@-]20\d{6}$", "", m)
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", m)
+
+def is_claude(model):
+    # Starts-with, not contains: community finetunes such as
+    # "Qwen3.5-27B-Claude-4.6-Opus-Distill" are local models, not Anthropic bills.
+    # A Bedrock application-inference-profile ARN hides the model but is Claude.
+    raw = (model or "").lower()
+    return canon_model(model).startswith("claude-") or raw.startswith("arn:aws:bedrock")
 
 def model_rates(model, speed=None, prompt=0):
-    m = (model or "").lower()
+    # None for anything that isn't Claude: the caller counts its tokens at $0.
+    if not is_claude(model):
+        return None
+    m = canon_model(model)
+    if m.endswith("-fast"):                  # Foundry names its fast deployments
+        m, speed = m[:-5], "fast"
     def per(i, o, read=0.1): return (i / 1e6, o / 1e6, i * read / 1e6)
-    if "haiku-3-5" in m or "haiku-3.5" in m: return per(0.80, 4.0)
-    if "haiku-3" in m:                       return per(0.25, 1.25)
-    if "haiku-5" in m:
-        # Two rate cards, picked by the whole prompt (uncached + cache read + cache
-        # write): $0.10/$0.50 up to 100k tokens, five times that above.
-        return per(0.50, 2.50) if prompt > 100_000 else per(0.10, 0.50)
-    if "haiku" in m:                         return per(1.0, 5.0)   # haiku 4.5
-    if "fable" in m or "mythos" in m:
-        # The original Fable 5 / Mythos 5 read the cache at the usual 0.1x; every
-        # later release of the family (5.1 onward) at 0.025x.
-        legacy = re.search(r"(fable|mythos)-5(?![-.\d])", m)
-        return per(10.0, 50.0, 0.1 if legacy else 0.025)
-    if "sonnet-5" in m:                      return per(2.0, 10.0)  # sonnet 5 / 5.5
-    if "sonnet" in m:                        return per(3.0, 15.0)  # sonnet 4-4.6
-    if "opus-4-1" in m or "opus-4-0" in m:   return per(15.0, 75.0)
+    if "haiku" in m:
+        if "3-5-haiku" in m or "haiku-3-5" in m:  return per(0.80, 4.0)
+        if "3-haiku" in m or "haiku-3" in m:      return per(0.25, 1.25)
+        if "haiku-5" in m:
+            # Two rate cards, picked by the whole prompt (uncached + cache read +
+            # cache write): $0.10/$0.50 up to 100k tokens, five times that above.
+            return per(0.50, 2.50) if prompt > TIER_PROMPT else per(0.10, 0.50)
+        return per(1.0, 5.0)                 # haiku 4.5
+    fm = re.search(r"(?:fable|mythos)-5(?:-(\d+))?", m)
+    if fm or "fable" in m or "mythos" in m:
+        # no "-5-N" at all (a future major): price it like the newest card
+        minor = int(fm.group(1)) if fm and fm.group(1) else (0 if fm else 2)
+        if minor == 0:                       # the original Fable 5: cache at 0.1x
+            return per(10.0, 50.0, 0.1)
+        if minor == 1:
+            return per(10.0, 50.0, 0.025)
+        # 5.2 onward: $8/$40, reads at 0.025x; fast mode doubles the rate.
+        return per(16.0, 80.0, 0.025) if speed == "fast" else per(8.0, 40.0, 0.025)
+    if "sonnet-5-5" in m:                    return per(2.0, 10.0, 0.05)
+    if "sonnet-5" in m:                      return per(2.0, 10.0)
+    if "sonnet" in m:                        return per(3.0, 15.0)  # sonnet 3.x-4.6
+    if re.search(r"opus-4(?:-[01])?$", m) or "3-opus" in m:
+        return per(15.0, 75.0)               # opus 3 / 4 / 4.1
     # Fast mode runs the same model at double the rate where it is supported;
     # the cache multipliers stack on top of the fast price.
     if "opus-5-5" in m:
         return per(8.0, 40.0, 0.05) if speed == "fast" else per(4.0, 20.0, 0.05)
     if "opus-5" in m or "opus-4-8" in m:
         return per(10.0, 50.0) if speed == "fast" else per(5.0, 25.0)
-    return per(5.0, 25.0)                    # opus 4-4.7 and unknown models
+    return per(5.0, 25.0)                    # opus 4.5-4.7 and unknown Claude ids
 
-def msg_cost(usage, model):
-    if not isinstance(usage, dict): return 0.0, 0
+def _tok(v):
+    # A token count as a non-negative int; anything else (null, "12", junk) -> 0/int.
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+def usage_tokens(usage):
+    # (input, cache read, cache write 5m, cache write 1h, output). The cache_creation
+    # dict is authoritative when it adds up; local servers (oMLX, llama.cpp) fill only
+    # the flat count and leave the dict at zero, so the remainder counts as 5m writes.
+    flat = _tok(usage.get("cache_creation_input_tokens"))
     cc = usage.get("cache_creation")
     if isinstance(cc, dict):
-        w5, w1 = cc.get("ephemeral_5m_input_tokens") or 0, cc.get("ephemeral_1h_input_tokens") or 0
+        d5, d1 = _tok(cc.get("ephemeral_5m_input_tokens")), _tok(cc.get("ephemeral_1h_input_tokens"))
+        w5, w1 = max(d5, flat - d1), d1
     else:
-        w5, w1 = usage.get("cache_creation_input_tokens") or 0, 0
-    inp, read = usage.get("input_tokens") or 0, usage.get("cache_read_input_tokens") or 0
-    ir, orate, rr = model_rates(model, usage.get("speed"), inp + read + w5 + w1)
-    c  = inp * ir + read * rr + w5 * ir * 1.25 + w1 * ir * 2.0
-    c += (usage.get("output_tokens") or 0) * orate
+        w5, w1 = flat, 0
+    return (_tok(usage.get("input_tokens")), _tok(usage.get("cache_read_input_tokens")),
+            w5, w1, _tok(usage.get("output_tokens")))
+
+def msg_cost(usage, model):
+    # (dollars, web searches); dollars is 0.0 for a model we don't price.
+    if not isinstance(usage, dict): return 0.0, 0
+    inp, read, w5, w1, out = usage_tokens(usage)
     stu = usage.get("server_tool_use")
-    searches = (stu.get("web_search_requests") or 0) if isinstance(stu, dict) else 0
+    searches = _tok(stu.get("web_search_requests")) if isinstance(stu, dict) else 0
+    rates = model_rates(model, usage.get("speed"), inp + read + w5 + w1)
+    if rates is None:
+        return 0.0, searches
+    ir, orate, rr = rates
+    c = inp * ir + read * rr + w5 * ir * 1.25 + w1 * ir * 2.0 + out * orate
     return c + searches * SEARCH_COST, searches
 
 def local_stamp(ts):
@@ -1242,16 +1601,67 @@ def local_stamp(ts):
     except Exception:
         return None, None
 
+def _stamp(ts):
+    # ISO 8601 -> (local YYYY-MM-DD, local YYYY-MM-DDTHH, epoch) or (None, None, None)
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        lt = dt.astimezone()
+        return lt.strftime("%Y-%m-%d"), lt.strftime("%Y-%m-%dT%H"), dt.timestamp()
+    except Exception:
+        return None, None, None
+
+REQ_RE = re.compile(rb'"id"\s*:\s*"([^"]+)"')
+TS_RE  = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+SEEN_MAX, REQS_MAX = 64, 16
+
 def file_costs(path, start=0, prev=None):
     # Transcripts are append-only JSONL, so we resume from the byte offset we stopped at
-    # instead of re-reading a file that can grow past 60 MB in a long session.
-    # Returns (days, hours, searches, toks, bytes_consumed); a trailing partial line
-    # is left unconsumed so the next pass picks it up whole.
+    # instead of re-reading a file that can grow past 60 MB in a long session; a
+    # trailing partial line is left unconsumed so the next pass picks it up whole.
+    #
+    # Claude Code writes one line per content block (thinking, text, each tool_use),
+    # and every one of them repeats the SAME message.id with the full usage of the
+    # whole response — so a response is credited once, by id. A few older versions
+    # wrote a growing output_tokens on the early lines; a later, larger line credits
+    # the difference. The last SEEN_MAX ids survive in the cache, so a response split
+    # across two parses is still credited once.
+    #
+    # Returns the per-file entry: Claude $ per day/family and per hour, web searches,
+    # Claude tokens (cache hit rate), non-Claude tokens per day/model at $0, and
+    # request->reply timings of non-Claude replies (tokens/s without asking the server).
     prev = prev or {}
-    days = {day: dict(fams) for day, fams in (prev.get("days") or {}).items()}
+    days = {day: dict(f) for day, f in (prev.get("days") or {}).items()}
     hours = dict(prev.get("hours") or {})
     searches = dict(prev.get("searches") or {})
     toks = {day: dict(t) for day, t in (prev.get("toks") or {}).items()}
+    ltoks = {day: {k: dict(v) for k, v in m.items()} for day, m in (prev.get("ltoks") or {}).items()}
+    lspeed = {h: list(v) for h, v in (prev.get("lspeed") or {}).items()}
+    seen = dict(prev.get("seen") or {})
+    reqs = dict(prev.get("reqs") or {})
+
+    def credit(sign, rec):
+        day, hour, kind, key, cost, i, r, w, o, s = rec
+        if s:
+            searches[day] = searches.get(day, 0) + sign * s
+        if kind == "c":
+            t = toks.setdefault(day, {"in": 0, "read": 0, "write": 0, "out": 0})
+            t["in"] += sign * i; t["read"] += sign * r; t["write"] += sign * w; t["out"] += sign * o
+            if cost:
+                b = days.setdefault(day, {})
+                b[key] = b.get(key, 0.0) + sign * cost
+                hours[hour] = hours.get(hour, 0.0) + sign * cost
+        else:
+            t = ltoks.setdefault(day, {}).setdefault(
+                key, {"in": 0, "read": 0, "write": 0, "out": 0, "n": 0})
+            t["in"] += sign * i; t["read"] += sign * r; t["write"] += sign * w; t["out"] += sign * o
+            t["n"] += sign
+            if i + r + w > TIER_PROMPT:
+                # the share from long prompts, for references with a second rate card
+                for k, v in (("big_in", i), ("big_read", r), ("big_write", w), ("big_out", o)):
+                    t[k] = t.get(k, 0) + sign * v
+
     consumed = start
     try:
         with open(path, "rb") as fh:
@@ -1260,53 +1670,86 @@ def file_costs(path, start=0, prev=None):
                 if not raw.endswith(b"\n"):
                     break                     # still being written
                 consumed += len(raw)
+                head = raw[:240]
+                if b'"api-request"' in head:
+                    # request start: remembered so the reply's requestRef can be timed
+                    mi, mt = REQ_RE.search(raw, 0, 600), TS_RE.search(raw, 0, 600)
+                    if mi and mt:
+                        _, _, ep = _stamp(mt.group(1).decode("ascii", "replace"))
+                        if ep:
+                            reqs[mi.group(1).decode("ascii", "replace")] = ep
+                            while len(reqs) > REQS_MAX:
+                                reqs.pop(next(iter(reqs)))
+                    continue
                 if b"usage" not in raw:       # cheap prefilter
                     continue
                 try:
                     o = json.loads(raw.decode("utf-8", "replace"))
                 except Exception:
                     continue
-                msg = o.get("message")
-                if not isinstance(msg, dict):
+                # Everything that can trip over an odd line happens before the first
+                # credit(); a bad line is skipped, never the rest of the file (the
+                # offset would move past it for good).
+                try:
+                    msg = o.get("message") if isinstance(o, dict) else None
+                    if not isinstance(msg, dict):
+                        continue
+                    usage = msg.get("usage")
+                    model = msg.get("model") or ""
+                    if not isinstance(usage, dict) or not isinstance(model, str) \
+                            or model == "<synthetic>":
+                        continue
+                    day, hour, ep = _stamp(str(o.get("timestamp") or ""))
+                    if not day:
+                        continue
+                    mid = str(msg.get("id") or o.get("uuid") or "")
+                    old = seen.get(mid)
+                    i, r, w5, w1, out = usage_tokens(usage)
+                    if old is not None and out <= old[8]:
+                        continue              # another block of a response already counted
+                    claude = is_claude(model)
+                    cost, n_search = msg_cost(usage, model)
+                except Exception:
                     continue
-                usage = msg.get("usage")
-                if not usage:
-                    continue
-                day, hour = local_stamp(o.get("timestamp") or "")
-                if not day:
-                    continue
-                cost, n_search = msg_cost(usage, msg.get("model"))
-                if n_search:
-                    searches[day] = searches.get(day, 0) + n_search
-                cc = usage.get("cache_creation")
-                write = (((cc.get("ephemeral_5m_input_tokens") or 0) +
-                          (cc.get("ephemeral_1h_input_tokens") or 0)) if isinstance(cc, dict)
-                         else (usage.get("cache_creation_input_tokens") or 0))
-                t = toks.setdefault(day, {"in": 0, "read": 0, "write": 0, "out": 0})
-                t["in"]    += usage.get("input_tokens") or 0
-                t["read"]  += usage.get("cache_read_input_tokens") or 0
-                t["write"] += write
-                t["out"]   += usage.get("output_tokens") or 0
-                if not cost:
-                    continue
-                fam = model_family(msg.get("model"))
-                bucket = days.setdefault(day, {})
-                bucket[fam] = bucket.get(fam, 0.0) + cost
-                hours[hour] = hours.get(hour, 0.0) + cost
+                if old is not None:
+                    day, hour = old[0], old[1]   # keep the response on its first stamp
+                rec = [day, hour, "c" if claude else "l",
+                       model_family(model) if claude else model,
+                       cost, i, r, w5 + w1, out, n_search]
+                if old is not None:
+                    credit(-1, old)
+                credit(1, rec)
+                seen.pop(mid, None)
+                seen[mid] = rec
+                while len(seen) > SEEN_MAX:
+                    seen.pop(next(iter(seen)))
+                if old is None and not claude and ep and out:
+                    t0 = reqs.get(str(o.get("requestRef") or ""))
+                    if t0 and 0 < ep - t0 <= 1800:
+                        sp = lspeed.setdefault(hour, [0, 0.0])
+                        sp[0] += out
+                        sp[1] += ep - t0
     except Exception:
-        # Return what was consumed, not start — resuming from start would re-add
+        # Keep what was consumed, not start — resuming from start would re-add
         # the lines already merged into the aggregates above.
-        return days, hours, searches, toks, consumed
+        pass
     if len(hours) > 48:                       # only the last two days matter for burn
         hours = {k: hours[k] for k in sorted(hours)[-48:]}
-    return days, hours, searches, toks, consumed
+    if len(lspeed) > 48:
+        lspeed = {k: lspeed[k] for k in sorted(lspeed)[-48:]}
+    return {"offset": consumed, "days": days, "hours": hours, "searches": searches,
+            "toks": toks, "ltoks": ltoks, "lspeed": lspeed, "seen": seen, "reqs": reqs}
+
+COST_CACHE_VERSION = 8   # bump whenever the rate table or the entry shape changes
 
 def spend_all():
     # Merged view over every transcript — including subagent and workflow transcripts
-    # nested under projects/<slug>/: per-day cost by model family, per-day tokens,
-    # per-day searches, hourly buckets for the burn rate, and per-project totals
-    # (the project is the projects/<slug> path component — no cache change).
-    out = {"days": {}, "hours": {}, "searches": {}, "toks": {}, "projects": {}}
+    # nested under projects/<slug>/: per-day Claude cost by model family, per-day
+    # Claude tokens, per-day searches, hourly buckets for the burn rate, per-project
+    # totals (the project is the projects/<slug> path component), and the same per-day
+    # tokens + request timings for non-Claude (local / third-party) models.
+    out = {"days": {}, "hours": {}, "searches": {}, "toks": {}, "projects": {},
+           "ltoks": {}, "lspeed": {}}
     base = os.path.join(HOME, "projects")
     files = glob.glob(os.path.join(base, "**", "*.jsonl"), recursive=True)
     if not files:
@@ -1315,12 +1758,14 @@ def spend_all():
     cache = _read_json(cache_path) or {}
     # Day/hour stamps are local time frozen at parse time; after a timezone change
     # (travel, DST) old entries would silently mix two clocks — invalidate instead.
-    # The version bumps whenever the rate table changes (v6: Opus 5.5, Haiku 5.5),
-    # so cached dollar totals are never left at stale prices.
+    # The version bumps whenever the rate table or the entry shape changes
+    # (v7: one credit per response, Fable 5.2 / Sonnet 5.5 rates, non-Claude at $0;
+    #  v8: long-prompt share of local tokens kept apart for tiered references).
     tz_off = time.localtime().tm_gmtoff
     entries = cache.get("files", {}) \
-        if cache.get("version") == 6 and cache.get("tz") == tz_off else {}
+        if cache.get("version") == COST_CACHE_VERSION and cache.get("tz") == tz_off else {}
 
+    now = time.time()
     new_entries, dirty = {}, False
     for path in files:
         try:
@@ -1331,19 +1776,21 @@ def spend_all():
         offset = prev.get("offset")
         if prev.get("mtime") == st.st_mtime and prev.get("size") == st.st_size \
                 and isinstance(offset, int):
-            days, hours, searches, toks, consumed = (
-                prev.get("days", {}), prev.get("hours", {}), prev.get("searches", {}),
-                prev.get("toks", {}), offset)
+            e = prev
         elif isinstance(offset, int) and 0 < offset <= st.st_size:
-            days, hours, searches, toks, consumed = file_costs(path, offset, prev)  # appended
+            e = file_costs(path, offset, prev)                        # appended
             dirty = True
         else:
-            days, hours, searches, toks, consumed = file_costs(path)                # new
+            e = file_costs(path)                                      # new
             dirty = True
-        new_entries[path] = {"mtime": st.st_mtime, "size": st.st_size, "offset": consumed,
-                             "days": days, "hours": hours, "searches": searches, "toks": toks}
+        e["mtime"], e["size"] = st.st_mtime, st.st_size
+        if now - st.st_mtime > 3600:
+            # A file idle for an hour won't continue a half-written response —
+            # drop its dedupe tail so the cache stays small.
+            e.pop("seen", None); e.pop("reqs", None)
+        new_entries[path] = e
         proj = os.path.relpath(path, base).split(os.sep)[0]
-        for day, fams in (days or {}).items():
+        for day, fams in (e.get("days") or {}).items():
             if isinstance(fams, dict):
                 agg = out["days"].setdefault(day, {})
                 total = 0.0
@@ -1353,22 +1800,31 @@ def spend_all():
                 if total:
                     p_agg = out["projects"].setdefault(proj, {})
                     p_agg[day] = p_agg.get(day, 0.0) + total
-        for hour, c in (hours or {}).items():
+        for hour, c in (e.get("hours") or {}).items():
             out["hours"][hour] = out["hours"].get(hour, 0.0) + c
-        for day, n in (searches or {}).items():
+        for day, n in (e.get("searches") or {}).items():
             out["searches"][day] = out["searches"].get(day, 0) + n
-        for day, t in (toks or {}).items():
+        for day, t in (e.get("toks") or {}).items():
             agg = out["toks"].setdefault(day, {"in": 0, "read": 0, "write": 0, "out": 0})
             for k in agg:
                 agg[k] += t.get(k, 0)
+        for day, per_model in (e.get("ltoks") or {}).items():
+            dm = out["ltoks"].setdefault(day, {})
+            for mdl, t in per_model.items():
+                agg = dm.setdefault(mdl, {"in": 0, "read": 0, "write": 0, "out": 0, "n": 0})
+                for k, v in t.items():
+                    agg[k] = agg.get(k, 0) + v
+        for hour, (o_, s_) in (e.get("lspeed") or {}).items():
+            sp = out["lspeed"].setdefault(hour, [0, 0.0])
+            sp[0] += o_; sp[1] += s_
 
     # A live session marks the cache dirty on every render (its transcript grew);
     # throttle those rewrites — a skipped write only means re-parsing the same
     # few KB of tail next time. New/removed files always write through.
     if len(new_entries) != len(entries) or \
-            (dirty and time.time() - (cache.get("written_at") or 0) > 5):
-        _write_json(cache_path, {"version": 6, "tz": tz_off,
-                                 "written_at": time.time(), "files": new_entries})
+            (dirty and now - (cache.get("written_at") or 0) > 5):
+        _write_json(cache_path, {"version": COST_CACHE_VERSION, "tz": tz_off,
+                                 "written_at": now, "files": new_entries})
     return out
 
 def project_label(slug, all_slugs):
@@ -1418,6 +1874,97 @@ def sparkline(per_day):
     if top <= 0:
         return ""
     return "".join(SPARK[min(7, int(v / top * 7.999))] for v in vals)
+
+# ---- local models -----------------------------------------------------------
+def omlx_speed(base, model_id):
+    # oMLX records every request in usage.sqlite3 (hourly rows, flushed every few
+    # seconds): generation and prefill tokens/s for this model, current hour first,
+    # else the previous one, else today. Read-only and ~2 ms; immutable=1 only when
+    # there is no WAL (it would hide unflushed rows otherwise).
+    import sqlite3
+    from urllib.parse import quote
+    db = os.path.join(base, "usage.sqlite3")
+    if not os.path.exists(db):
+        return None
+    live = os.path.exists(db + "-wal")
+    try:
+        con = sqlite3.connect("file:%s?mode=ro%s" % (quote(db), "" if live else "&immutable=1"),
+                              uri=True, timeout=0.1)
+    except Exception:
+        return None
+    try:
+        now = datetime.now()
+        hour = int(now.replace(minute=0, second=0, microsecond=0).timestamp())
+        day = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        for since in (hour, hour - 3600, day):
+            row = con.execute(
+                "SELECT SUM(prompt_tokens), SUM(completion_tokens), SUM(cached_tokens),"
+                " SUM(prefill_seconds), SUM(generation_seconds) FROM model_usage_hourly"
+                " WHERE timestamp_hour >= ? AND model_id = ?", (since, model_id)).fetchone()
+            p, c, ca, ps, gs = [x or 0 for x in row]
+            if gs >= 3 and c:
+                pre = (p - ca) / ps if ps > 0 and p > ca else None
+                return {"gen": c / gs, "pre": pre}
+    except Exception:
+        return None
+    finally:
+        con.close()
+    return None
+
+def local_tps(prov, model_id, lspeed):
+    # (generation tok/s, prefill tok/s or None, exact?) — oMLX's own numbers when it
+    # is the server, else request->reply timing from the transcripts (prefill
+    # included, so lower).
+    if prov.get("server") == "oMLX" and model_id:
+        sp = omlx_speed(_omlx_port()[1], model_id)
+        if sp:
+            return sp["gen"], sp.get("pre"), True
+    now = datetime.now().astimezone()
+    for h in (now, now - timedelta(hours=1)):
+        o_, s_ = (lspeed or {}).get(h.strftime("%Y-%m-%dT%H")) or (0, 0.0)
+        if s_ >= 20 and o_:
+            return o_ / s_, None, False
+    return None
+
+def local_saved(ltoks_day, ref):
+    # Today's local tokens priced at a Claude model — what this would have cost. Long
+    # prompts are kept apart, so a tiered reference (Haiku 5.5) gets each request's
+    # own rate card, not the day's average.
+    if ref not in REF_MODELS or not ltoks_day:
+        return 0.0
+    rid = REF_MODELS[ref][0]
+    total = 0.0
+    for t in ltoks_day.values():
+        big = [t.get("big_" + k, 0) for k in ("in", "read", "write", "out")]
+        small = [t.get(k, 0) - b for k, b in zip(("in", "read", "write", "out"), big)]
+        for (i, r, w, o), prompt in ((small, 0), (big, TIER_PROMPT + 1)):
+            ir, orate, rr = model_rates(rid, None, prompt)
+            total += i * ir + r * rr + w * ir * 1.25 + o * orate
+    return total
+
+def ltok_sum(ltoks_day, model=None):
+    rows = [ltoks_day.get(model)] if model else list((ltoks_day or {}).values())
+    return sum(t.get(k, 0) for t in rows if t for k in ("in", "read", "write", "out"))
+
+def local_segs(prov, d, ltoks_day, lspeed, with_tps=True):
+    # line 2 for local models: tokens today · tokens/s · saved vs a Claude model
+    out = []
+    total = ltok_sum(ltoks_day)
+    if total:
+        out.append(seg("local", f"local {tokens(total)} tok", C_GREEN))
+    mid = ((d.get("model") or {}).get("id") or "").strip()
+    if with_tps and prov.get("local_ui"):
+        tps = local_tps(prov, mid, lspeed)
+        if tps:
+            gen, pre, exact = tps
+            sfx = f" · prefill {tokens(int(pre))}/s" if pre and pre >= 1000 else ""
+            out.append(seg("tps", ("" if exact else "~") + f"{gen:.0f} tok/s", C_DIM, sfx))
+    if LOCAL_REF != "off" and total and prov.get("local_ui"):
+        saved = local_saved(ltoks_day, LOCAL_REF)
+        if saved >= 0.01:
+            out.append(seg("saved", f"saved ≈{money(saved)}", C_MONEY,
+                           " vs " + REF_MODELS[LOCAL_REF][1]))
+    return out
 
 # ---- line 2 pieces ----------------------------------------------------------
 def credits_seg(remote):
@@ -1492,17 +2039,27 @@ def run_report():
     fams = sorted({f for day in keys for f in data["days"].get(day, {})
                    if data["days"].get(day, {}).get(f)})
     rows = []
+    ltoks = data.get("ltoks") or {}
     for day in keys:
         per_fam = data["days"].get(day, {})
         tok = data["toks"].get(day) or {}
         total = sum(per_fam.values())
-        if not total and not tok:
+        ltot = ltok_sum(ltoks.get(day, {}))
+        if not total and not tok and not ltot:
             continue
         rows.append({"day": day, **{f: round(per_fam.get(f, 0.0), 2) for f in fams},
                      "total": round(total, 2),
                      "searches": data["searches"].get(day, 0),
                      "cache_pct": round(cache_hit_rate(tok) or 0.0, 1),
-                     "tokens": sum(tok.values()) if tok else 0})
+                     "tokens": sum(tok.values()) if tok else 0,
+                     "local_tokens": ltot})
+    # Local / third-party models: tokens only ($0), per model over the window.
+    lmodels = {}
+    for day in keys:
+        for mid, t in (ltoks.get(day) or {}).items():
+            lmodels[mid] = lmodels.get(mid, 0) + ltok_sum({mid: t})
+    lsaved = (sum(local_saved(ltoks.get(day, {}), LOCAL_REF) for day in keys)
+              if LOCAL_REF in REF_MODELS else 0.0)
 
     if fmt == "json":
         mtd = sum(sum(f.values()) for day, f in data["days"].items()
@@ -1514,10 +2071,18 @@ def run_report():
                           "days": rows,
                           "month_to_date": round(mtd, 2),
                           "last7_avg_per_day": round(sum(last7) / 7, 2),
-                          "projected_month_end": round(proj_val, 2) if proj_val else None},
+                          "projected_month_end": round(proj_val, 2) if proj_val else None,
+                          "local": {"tokens": sum(lmodels.values()),
+                                    "models": {m: n for m, n in sorted(
+                                        lmodels.items(), key=lambda kv: -kv[1])},
+                                    "saved_vs": LOCAL_REF if LOCAL_REF in REF_MODELS else None,
+                                    "saved_usd": round(lsaved, 2)}},
                          indent=2))
         return
-    cols = ["day"] + fams + ["total", "searches", "cache_pct", "tokens"]
+    # local_tokens goes last and only when there are any, so existing CSV
+    # consumers keep their columns.
+    cols = (["day"] + fams + ["total", "searches", "cache_pct", "tokens"]
+            + (["local_tokens"] if lmodels else []))
     if fmt == "csv":
         print(",".join(cols))
         for r in rows:
@@ -1542,6 +2107,14 @@ def run_report():
         if proj_val is not None:
             tail += f" · projected month end ≈{money(proj_val)}"
         print(tail)
+        if lmodels:
+            top = sorted(lmodels.items(), key=lambda kv: -kv[1])
+            ltail = ("local models: %s tok, $0 — " % tokens(sum(lmodels.values()))
+                     + ", ".join("%s %s" % (local_label(m)[0], tokens(n)) for m, n in top[:4])
+                     + (" …" if len(top) > 4 else ""))
+            if lsaved >= 0.01:
+                ltail += " · ≈%s at %s rates" % (money(lsaved), REF_MODELS[LOCAL_REF][1])
+            print(ltail)
 
 # ---- doctor -----------------------------------------------------------------
 def run_doctor():
@@ -1565,7 +2138,7 @@ def run_doctor():
          "" if os.path.exists(conf_path) else "not created yet; defaults in use")
     print(f"   effective: THEME={THEME_NAME} PALETTE={PALETTE} LINES={LINES} STYLE={STYLE} "
           f"THRESHOLD={TH:.0f} NOTICE={NOTICE:.0f} RESET={RESET} GIT={GIT} "
-          f"REMOTE={int(REMOTE)} NOTIFY={NOTIFY}")
+          f"REMOTE={int(REMOTE)} NOTIFY={NOTIFY} PROVIDER={PROVIDER} LOCAL_REF={LOCAL_REF}")
     ec = effective_conf()
     tint_req = str(ec.get("TINT", "off")).strip().lower()
     print(f"   looks    : FRAME={str(ec.get('FRAME')).lower()} FRAME_TITLE={FRAME_TITLE} "
@@ -1591,7 +2164,9 @@ def run_doctor():
              "FRAME_COLOR": {"dim", "zone", "model", "model+zone", "brand", "red",
                              "amber", "green", "blue", "purple", "tan", "money"},
              "NOTIFY": {"off", "threshold", "all"}, "GIT": {"off", "branch", "dirty"},
-             "RESET": {"auto", "always", "time", "off"}}
+             "RESET": {"auto", "always", "time", "off"},
+             "PROVIDER": {"auto", "local", "anthropic"},
+             "LOCAL_REF": set(REF_MODELS) | {"off"}}
     for k, vals in valid.items():
         v = (raw.get(k) or "").strip().lower()
         if v and v not in vals:
@@ -1606,7 +2181,15 @@ def run_doctor():
         cmd = sl.get("command") or ""
         installed = os.path.join(HOME, "statusline-usage.sh")
         line(ok if cmd else bad, "settings.json statusLine", cmd or "not registered")
-        if cmd and os.path.expanduser(cmd) != installed:
+        try:
+            import shlex
+            parts = shlex.split(cmd)
+        except ValueError:
+            parts = []
+        if parts and os.path.basename(parts[0]) in ("bash", "sh", "zsh"):
+            parts = parts[1:]
+        target = os.path.expanduser(os.path.expandvars(parts[0])) if parts else ""
+        if cmd and os.path.realpath(target) != os.path.realpath(installed):
             line(na, "points elsewhere", f"expected {installed}")
     except Exception as e:
         line(bad, "settings.json", str(e))
@@ -1616,31 +2199,89 @@ def run_doctor():
     size = sum(os.path.getsize(f) for f in files if os.path.exists(f))
     line(ok if files else bad, "transcripts", f"{len(files)} files, {size / 1e6:.0f} MB")
     cc = _read_json(os.path.join(HOME, ".usage-cost-cache.json")) or {}
-    if cc.get("version") == 6:
-        line(ok, "cost cache", f"v6, {len(cc.get('files', {}))} files tracked")
+    if cc.get("version") == COST_CACHE_VERSION:
+        line(ok, "cost cache", f"v{COST_CACHE_VERSION}, {len(cc.get('files', {}))} files tracked")
     else:
         line(na, "cost cache", f"version {cc.get('version', 'missing')} — next render re-reads everything once")
     try:
-        # A new model family would be priced at the Opus fallback silently — surface it.
+        # Model ids in the newest transcripts. Local / third-party ones count as tokens
+        # at $0; a Claude id from an unknown family would silently get the Opus rate.
         ids = set()
-        for p in sorted(files, key=os.path.getmtime)[-3:]:
+        for p in sorted(files, key=os.path.getmtime)[-5:]:
             with open(p, "rb") as fh:
-                fh.seek(max(0, os.path.getsize(p) - 200_000))
+                fh.seek(max(0, os.path.getsize(p) - 400_000))
                 ids |= set(re.findall(rb'"model"\s*:\s*"([^"]+)"', fh.read()))
-        odd = sorted(b.decode("utf-8", "replace") for b in ids
-                     if b != b"<synthetic>" and not any(
-                         t in b.lower() for t in (b"haiku", b"fable", b"mythos", b"sonnet", b"opus")))
+        ids = {b.decode("utf-8", "replace") for b in ids} - {"<synthetic>"}
+        local_ids = sorted(m for m in ids if not is_claude(m))
+        odd = sorted(m for m in ids if is_claude(m) and model_family(m) == "other")
+        if local_ids:
+            line(ok, "local / third-party models",
+                 ", ".join(local_label(m)[0] for m in local_ids[:6])
+                 + (" …" if len(local_ids) > 6 else "") + " — tokens counted, $0")
         if odd:
-            line(na, "unrecognized models", ", ".join(odd) + " — priced at the Opus fallback")
+            line(na, "unrecognized Claude models", ", ".join(odd) + " — priced at the Opus fallback")
     except Exception:
         pass
+
+    print("\nprovider (this shell — Claude Code sessions may set their own)")
+    prov = provider_info({})
+    url = (os.environ.get("ANTHROPIC_BASE_URL") or "").strip()
+    if url:
+        # Scheme, host and port only: a URL can carry credentials or a path token.
+        shown = ("%s:%d" % (prov["host"], prov["port"])) if prov["port"] else prov["host"]
+        line(ok, "ANTHROPIC_BASE_URL", "%s → %s%s" % (shown or "?", prov["kind"],
+                                                        (" (" + prov["server"] + ")") if prov["server"] else ""))
+    else:
+        line(ok, "ANTHROPIC_BASE_URL", "not set — Anthropic directly")
+    if prov["kind"] == "remote" and prov["server"]:
+        line(ok, "cloud provider", prov["server"])
+    line(ok, "PROVIDER", PROVIDER + {"auto": " — local layout whenever the model isn't Claude",
+                                     "local": " — local layout always",
+                                     "anthropic": " — never the local layout"}.get(PROVIDER, ""))
+    mct = os.environ.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+    if mct:
+        line(ok, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", mct + " — ctx % uses this window")
+    elif prov["kind"] == "local":
+        line(na, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "not set — Claude Code assumes a 1M window "
+             "for unknown models, so ctx % and auto-compact run late on smaller ones")
+    op, obase = _omlx_port()
+    if op:
+        db = os.path.join(obase, "usage.sqlite3")
+        line(ok, "oMLX", f"port {op}" + (", usage db found — exact tok/s" if os.path.exists(db)
+                                          else ", no usage db — tok/s from transcript timing"))
+    if os.environ.get("DOCTOR_NET") and prov["kind"] == "local":
+        import urllib.request, urllib.error
+        base = "http://%s:%d" % (prov["host"], prov["port"] or 80)
+        for path in ("/health", "/api/version", "/v1/models"):
+            try:
+                with urllib.request.urlopen(base + path, timeout=1.5) as r:
+                    line(ok, "local server", f"{base}{path} → HTTP {r.status}")
+                    break
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    line(ok, "local server", f"{base}{path} → HTTP {e.code} (up, needs auth)")
+                    break
+            except Exception as e:
+                line(bad, "local server", f"{base} — {type(e).__name__}")
+                break
 
     print("\nremote (Fable + usage credits)")
     if not REMOTE:
         line(na, "disabled", "set REMOTE=1 to enable")
     else:
-        tok_src = ("credentials file" if os.path.exists(os.path.join(HOME, ".credentials.json"))
-                   else ("keychain" if sys.platform == "darwin" else None))
+        tok_src = "credentials file" if os.path.exists(os.path.join(HOME, ".credentials.json")) else None
+        if not tok_src and sys.platform == "darwin":
+            try:
+                import subprocess   # exit code only: the secret itself is never asked for
+                if subprocess.run(["security", "find-generic-password", "-s",
+                                   "Claude Code-credentials"], capture_output=True,
+                                  timeout=3).returncode == 0:
+                    tok_src = "keychain"
+            except Exception:
+                pass
+        if not provider_info({})["plan"] or provider_info({})["quiet"]:
+            line(na, "skipped here", "this shell talks to a local server, an API key or a cloud "
+                 "provider (or nonessential traffic is off) — sessions like it never fetch")
         line(ok if tok_src else bad, "oauth token", f"found via {tok_src}" if tok_src else "not found")
         rc = _read_json(RCACHE) or {}
         if rc:
@@ -1796,14 +2437,18 @@ def frame_title(d):
 
 def render_status(d):
     now = time.time()
-    remote = remote_state()
+    prov = provider_info(d)
+    local_ui = prov["local_ui"]
+    remote = remote_state(prov)
 
     _now = datetime.now().astimezone()
     TODAY, MONTH = _now.strftime("%Y-%m-%d"), _now.strftime("%Y-%m")
-    spend = {"days": {}, "hours": {}, "searches": {}, "toks": {}, "projects": {}}
-    need_spend = any(k in LINE2 for k in ("today", "models", "month", "burn",
+    spend = {"days": {}, "hours": {}, "searches": {}, "toks": {}, "projects": {},
+             "ltoks": {}, "lspeed": {}}
+    need_spend = any(k in LINE2 for k in ("today", "models", "month", "burn", "local",
                                           "spark", "search", "cache", "proj", "eom")) \
-        or ("budget" in SEGS and (BUDGET_MONTH > 0 or BUDGET_DAY > 0))
+        or ("budget" in SEGS and (BUDGET_MONTH > 0 or BUDGET_DAY > 0)) \
+        or (local_ui and "session" in LINE2)
     if need_spend:
         try:
             spend = spend_all()
@@ -1815,6 +2460,7 @@ def render_status(d):
     month_total = sum(v for day, v in per_day.items() if day.startswith(MONTH))
     hours_all = spend["hours"]
     searches_today = spend["searches"].get(TODAY, 0)
+    ltoks_today = spend.get("ltoks", {}).get(TODAY, {})
 
     meters = build_meters(d, remote, month_total, today_total)
     if FRAME_COLOR in ("zone", "model", "model+zone"):
@@ -1841,6 +2487,9 @@ def render_status(d):
             line1.append(model_seg(d))
             if d.get("fast_mode"):
                 line1.append(seg("model", (IC["fast"] + "fast") if IC["fast"] else "fast", C_AMBER))
+            badge = provider_seg(prov)
+            if badge:
+                line1.append(badge)
         elif key == "effort":
             lvl = (d.get("effort") or {}).get("level")
             if lvl:
@@ -1896,27 +2545,46 @@ def render_status(d):
             # A meter slot: 5h, 7d, quota, or a bucket named outright. Meters render
             # exactly where the config puts them.
             line1.extend(slots.pop(key, []))
-            if not hint_done and not meters and not (d.get("rate_limits") or {}):
-                line1.append(seg("hint", "usage n/a (Pro/Max, after first reply)", C_DIM))
+            # rate_limits only ever arrive for a Claude.ai login, after its first
+            # reply: once there was a reply without them, this isn't such a session.
+            cw_ = d.get("context_window") or {}
+            replied = ((d.get("cost") or {}).get("total_cost_usd") or 0) > 0 \
+                or (cw_.get("total_input_tokens") or 0) > 0
+            if not hint_done and not meters and not (d.get("rate_limits") or {}) \
+                    and prov["plan"] and not replied and key in ("5h", "7d"):
+                line1.append(seg("hint", "5h/7d after first reply", C_DIM))
                 hint_done = True
 
     line2 = []
     for key in LINE2:
         if key == "session":
+            if local_ui:
+                # Claude Code prices an unknown model at Anthropic list rates — a
+                # number with no meaning here. Old configs without "local" get the
+                # local group in its place.
+                if "local" not in LINE2:
+                    line2.extend(local_segs(prov, d, ltoks_today, spend.get("lspeed")))
+                continue
             sess = (d.get("cost") or {}).get("total_cost_usd")
             if isinstance(sess, (int, float)) and sess > 0:
                 line2.append(seg("session", f"session {money(sess)}", C_MONEY))
+        elif key == "local":
+            # In a local session: tokens today · tok/s · saved. In a Claude session
+            # only the token count, and only on a day local models were used.
+            line2.extend(local_segs(prov, d, ltoks_today, spend.get("lspeed"),
+                                    with_tps=local_ui) if (local_ui or ltoks_today) else [])
         elif key == "today" and today_total > 0:
             suffix = ""
-            if "models" in LINE2:
+            if "models" in LINE2 and not local_ui:
                 top = [(k, v) for k, v in sorted(today_by_family.items(), key=lambda kv: -kv[1])[:2]
                        if v > 0 and k != "other"]
                 if len(top) > 1:
                     suffix = " (" + " · ".join(f"{k} {money(v)}" for k, v in top) + ")"
-            line2.append(seg("today", f"today ≈{money(today_total)}", C_MONEY, suffix))
-        elif key == "month" and month_total > 0:
+            line2.append(seg("today", ("claude " if local_ui else "") +
+                             f"today ≈{money(today_total)}", C_MONEY, suffix))
+        elif key == "month" and month_total > 0 and not (local_ui and today_total <= 0):
             line2.append(seg("month", f"month ≈{money(month_total)}", C_MONEY))
-        elif key == "eom":
+        elif key == "eom" and not (local_ui and today_total <= 0):
             proj_val = eom_projection(month_total, _now)
             if proj_val is not None:
                 over = BUDGET_MONTH > 0 and proj_val > BUDGET_MONTH
@@ -1941,7 +2609,14 @@ def render_status(d):
             line2.append(seg("search", (IC["search"] + " " if IC["search"] else "search ") +
                              str(searches_today), C_DIM))
         elif key == "cache":
-            hit = cache_hit_rate(spend["toks"].get(TODAY))
+            if local_ui:
+                # the local server's prefix cache: how much prefill it skipped
+                mid_ = ((d.get("model") or {}).get("id") or "").strip()
+                hit = cache_hit_rate(ltoks_today.get(mid_) or
+                                     {k: sum(t.get(k, 0) for t in ltoks_today.values())
+                                      for k in ("in", "read", "write")})
+            else:
+                hit = cache_hit_rate(spend["toks"].get(TODAY))
             if hit is not None:
                 # Inverted scale: a high cache-hit rate is the good outcome.
                 col = C_GREEN if hit >= 90 else (C_AMBER if hit >= 70 else C_RED)
@@ -1951,10 +2626,16 @@ def render_status(d):
                 if s:
                     line2.append(s)
         elif key == "warn":
-            _eov = eom_projection(month_total, _now)
+            _eov = eom_projection(month_total, _now) if not (local_ui and today_total <= 0) else None
             eom_over = _eov if (BUDGET_MONTH > 0 and _eov and _eov > BUDGET_MONTH) else None
             for w in build_warnings(meters, remote, now, d, eom_over):
                 line2.append(seg("warn", (IC["warn"] + " " if IC["warn"] else "") + w, C_RED))
+
+    if local_ui:
+        # In a local session the local numbers are the point; Claude spend is the
+        # first thing to give up when the terminal is narrow.
+        for sg in line2:
+            sg["prio"] = LOCAL_PRIO.get(sg["key"], sg["prio"])
 
     up = update_available()
     if up:
@@ -2090,7 +2771,8 @@ RESET={RESET}
 SEGMENTS={SEGMENTS}
 
 # Line 2 parts, in order:
-#   session = this session   today/models = today, split per model   month = month to date
+#   session = this session   local = local-model tokens today · tok/s · saved
+#   today/models = today, split per model   month = month to date
 #   eom = month-end forecast   proj = priciest project today   burn = $/h
 #   spark = last 7 days   cache = prompt-cache hit rate   search = web searches
 #   credits = usage credits (REMOTE)   warn = up to two warnings
@@ -2098,6 +2780,17 @@ LINE2={LINE2}
 
 # off = no git segment · branch = branch name only (free) · dirty = also count changes
 GIT={GIT}
+
+# Local / third-party models — a Qwen on oMLX, anything behind Ollama, LM Studio,
+# llama.cpp, vLLM or a gateway — are recognized by the model id and ANTHROPIC_BASE_URL.
+# Only Claude is ever priced: their tokens cost $0 here and show up as "local" tokens.
+# In such a session the Pro/Max hint, session $ and quota fetch are dropped and the
+# model gets a short name plus a badge (⌂ oMLX, ⌂ local :8080, via openrouter.ai).
+# PROVIDER: auto · local (always use the local layout) · anthropic (never)
+PROVIDER={PROVIDER}
+# What today's local tokens would have cost on Claude ("saved ≈$4.80 vs Sonnet"):
+# sonnet · opus · haiku · fable · off
+LOCAL_REF={LOCAL_REF}
 
 # 1 = also fetch per-model quotas (Fable, Opus, ...) and the usage-credit balance
 # from api.anthropic.com. Besides the UPDATE check below, the only part of the
@@ -2130,10 +2823,25 @@ def list_presets():
     except OSError:
         return []
 
-def _sample_payload():
+SAMPLES = ("plan", "api", "local")
+SAMPLE_NAMES = {"plan": "Pro/Max session", "api": "API-key session", "local": "local-model session"}
+
+def _latest_local_model():
+    # The local model used most on the most recent day with any — so the local
+    # preview shows the user's own Qwen/Llama, not a stand-in.
+    try:
+        lt = spend_all().get("ltoks") or {}
+        for day in sorted(lt, reverse=True):
+            if lt[day]:
+                return max(lt[day], key=lambda m: ltok_sum(lt[day], m))
+    except Exception:
+        pass
+    return ""
+
+def _sample_payload(kind="plan"):
     now = time.time()
     cwd = os.environ.get("TUI_CWD") or os.getcwd()
-    return {
+    d = {
         "session_name": "usage statusline",
         "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
         "effort": {"level": "high"},
@@ -2145,10 +2853,85 @@ def _sample_payload():
         "rate_limits": {"five_hour": {"used_percentage": 34, "resets_at": now + 2340},
                         "seven_day": {"used_percentage": 83, "resets_at": now + 200000}},
     }
+    if kind == "api":
+        d.pop("rate_limits")
+        d["model"] = {"id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5"}
+        d["_base_url"] = "https://api.anthropic.com"
+        d["_api_key"] = True
+    elif kind == "local":
+        d.pop("rate_limits"); d.pop("effort"); d.pop("pr")
+        mid = _latest_local_model() or "Qwen4-35B-A3B-oQ6e-mtp"
+        d["model"] = {"id": mid, "display_name": mid}
+        d["context_window"] = {"used_percentage": 23, "context_window_size": 262144,
+                               "total_input_tokens": 60000}
+        d["cost"] = {"total_cost_usd": 1.21, "total_duration_ms": 720000}
+        port = _omlx_port()[0]
+        d["_base_url"] = "http://127.0.0.1:%d" % (port or 11434)
+    return d
+
+def detect_profile():
+    """(profile, [reasons]) — a best guess for the first-run question."""
+    why = []
+    url_kind = provider_info({"model": {"id": "claude-x"}})["kind"]
+    if url_kind == "local":
+        why.append("ANTHROPIC_BASE_URL points at a local server")
+    local_days = claude_days = 0
+    try:
+        sp = spend_all()
+        today = datetime.now().astimezone()
+        last7 = {(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)}
+        local_days = sum(1 for d_ in last7 if ltok_sum(sp["ltoks"].get(d_, {})))
+        claude_days = sum(1 for d_ in last7 if sum(sp["days"].get(d_, {}).values()) > 0)
+        if local_days:
+            m = _latest_local_model()
+            why.append("local models in your transcripts (%s)" % (local_label(m)[0] if m else "?"))
+        if claude_days:
+            why.append("Claude on %d of the last 7 days" % claude_days)
+    except Exception:
+        pass
+    login = os.path.exists(os.path.join(HOME, ".credentials.json"))
+    if not login and sys.platform == "darwin":
+        try:
+            import subprocess
+            login = subprocess.run(["security", "find-generic-password", "-s",
+                                    "Claude Code-credentials"], capture_output=True,
+                                   timeout=3).returncode == 0
+        except Exception:
+            pass
+    if login:
+        why.append("Claude.ai login found")
+    # A gateway URL, a key or token, or a cloud provider: billed per token either way.
+    api = url_kind == "remote" or bool(os.environ.get("ANTHROPIC_API_KEY")
+                                       or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    if api:
+        why.append("API key / gateway / cloud provider in the environment")
+    if url_kind == "local" or (local_days and not claude_days):
+        return "local", why
+    if api and not login:
+        return "api", why
+    return "plan", why
+
+# First-run profiles: what a fresh config shows for each way of using Claude Code.
+# Only segment lists and REMOTE — the look (theme, palette…) stays as it is.
+PROFILES = {
+    "plan": ("Pro / Max subscription",
+             "5h · 7d · per-model meters, spend at API prices",
+             {"SEGMENTS": "model,effort,5h,7d,quota,budget,ctx,time",
+              "LINE2": "session,local,today,models,month,eom,credits,warn"}),
+    "api": ("API key · Bedrock · Vertex · gateway",
+            "real $: session, today, month, burn rate — no plan meters",
+            {"SEGMENTS": "model,effort,budget,ctx,time,git",
+             "LINE2": "session,local,today,models,month,eom,burn,cache,warn",
+             "REMOTE": "0"}),
+    "local": ("Local models",
+              "Qwen, Llama… on oMLX · Ollama · LM Studio · llama.cpp: tokens, tok/s, $0",
+              {"SEGMENTS": "model,ctx,time,git,dir",
+               "LINE2": "local,today,cache,warn", "REMOTE": "0"}),
+}
 
 CATALOG1 = ["title", "model", "effort", "git", "dir", "pr", "vim", "agent", "cmd",
             "5h", "7d", "quota", "budget", "ctx", "time"]
-CATALOG2 = ["session", "today", "models", "month", "eom", "proj", "burn", "spark",
+CATALOG2 = ["session", "local", "today", "models", "month", "eom", "proj", "burn", "spark",
             "cache", "search", "credits", "warn"]
 TUI_ENUMS = {
     "THEME": list(THEMES.keys()), "PALETTE": list(PALETTES.keys()),
@@ -2166,6 +2949,8 @@ TUI_ENUMS = {
     "GIT": ["branch", "dirty", "off"], "REMOTE": ["0", "1"],
     "NOTIFY": ["off", "threshold", "all"],
     "UPDATE": ["notify", "auto", "off"],
+    "PROVIDER": ["auto", "local", "anthropic"],
+    "LOCAL_REF": ["sonnet", "opus", "haiku", "fable", "off"],
 }
 TUI_HELP = {
     "THEME": "soft/rainbow/badge work in ANY font · without a Nerd Font powerline/rainbow=hard edges, slant=╱ cuts, capsule=wide pills",
@@ -2187,7 +2972,7 @@ TUI_HELP = {
     "LINES": "2 = usage on top, money below · 1 = everything on one line",
     "STYLE": "adaptive shows a meter only once it matters; full always draws bars",
     "THRESHOLD": "at this % a meter turns red, gets a bar and a warning",
-    "NOTICE": "adaptive only: meters below this % stay hidden",
+    "NOTICE": "meters turn amber here; with adaptive density, meters below it stay hidden",
     "RESET": "reset display on meters: auto = countdown on full bars · always = also on compact meters · time = local clock instead of countdown · off = hidden",
     "RULE": "adds a ─ rule as the last line — separates usage from Claude Code's own footer",
     "MARGIN": "columns shaved off the reported width — raise (2-4) if Claude Code clips the line with …",
@@ -2195,6 +2980,9 @@ TUI_HELP = {
     "REMOTE": "fetches Fable/Opus quotas + usage credits from api.anthropic.com (cached, opt-in)",
     "NOTIFY": "desktop notification when something crosses the threshold",
     "UPDATE": "daily new-version check: notify = dim hint on line 2 · auto = self-update the installed copy · off = no network",
+    "PROVIDER": "auto = local layout whenever the model isn't Claude (Qwen on oMLX/Ollama/LM Studio…) · local = always · anthropic = never",
+    "LOCAL_REF": "what today's local tokens would have cost on this Claude model — the 'saved ≈$' figure (off hides it)",
+    "local": "local-model tokens today · tok/s · saved vs Claude (in a Claude session: just the tokens)",
     "title": "session name set with /rename", "model": "current model + fast-mode badge",
     "effort": "reasoning effort level", "git": "branch (+ changed files with GIT=dirty)",
     "dir": "project / repo name", "pr": "open PR for this branch",
@@ -2221,8 +3009,14 @@ def run_tui():
         tin = open("/dev/tty", "rb", buffering=0)
         tout = open("/dev/tty", "w")
     except OSError:
-        write_conf_file(dict(DEFAULTS))
-        print("No terminal available — wrote defaults to " + CONF_PATH_PY)
+        # Never clobber an existing config just because there is no terminal (a
+        # --configure from Claude Code's ! prompt or Bash tool lands here).
+        if os.path.exists(CONF_PATH_PY):
+            print("No terminal available — kept " + CONF_PATH_PY +
+                  " (run --configure in a real terminal to edit it)")
+        else:
+            write_conf_file(dict(DEFAULTS))
+            print("No terminal available — wrote defaults to " + CONF_PATH_PY)
         return
 
     conf = dict(DEFAULTS)
@@ -2236,15 +3030,28 @@ def run_tui():
         items += [[k, False] for k in catalog if k not in cur]
         return items
     items1, items2 = mklist("SEGMENTS", CATALOG1), mklist("LINE2", CATALOG2)
+    # First run (no config yet, or --setup): ask how Claude Code is used before the
+    # full editor. The detected answer is preselected and picks the preview sample.
+    had_conf = os.path.exists(CONF_PATH_PY)
+    first_run = not had_conf or bool(os.environ.get("TUI_SETUP"))
+    # The first scan of a large transcript history takes a few seconds; say so
+    # instead of sitting on a blank line.
+    tout.write("\r reading your Claude Code transcripts…\033[K")
+    tout.flush()
+    guess, guess_why = detect_profile()
+    tout.write("\r\033[K")
+    tout.flush()
+    sample = guess
 
     opt_keys = ["THEME", "FRAME", "FRAME_TITLE", "FRAME_COLOR", "TINT", "RULE",
                 "PALETTE", "ICONS", "BAR", "BARW", "BAR_HEAT", "LINES", "STYLE",
                 "NOTICE", "THRESHOLD", "RESET", "MARGIN", "BUDGET_MONTH",
-                "BUDGET_DAY", "GIT", "REMOTE", "NOTIFY", "UPDATE"]
+                "BUDGET_DAY", "GIT", "PROVIDER", "LOCAL_REF", "REMOTE", "NOTIFY", "UPDATE"]
     # Rows drawn as a tree under the row whose value decides their visibility.
     CHILD_OF = {"FRAME": "THEME", "FRAME_TITLE": "THEME", "FRAME_COLOR": "THEME",
                 "TINT": "THEME", "RULE": "THEME",
-                "BARW": "BAR", "BAR_HEAT": "BAR", "NOTICE": "STYLE"}
+                "BARW": "BAR", "BAR_HEAT": "BAR", "NOTICE": "STYLE",
+                "LOCAL_REF": "PROVIDER"}
 
     def visible(k):
         # Only rows the current config can actually feel; mirrors apply_config's gates.
@@ -2262,8 +3069,8 @@ def run_tui():
             return not t.get("frame")
         if k == "BARW":
             return conf.get("BAR", "theme").lower() != "dot"
-        if k == "NOTICE":
-            return conf.get("STYLE", "adaptive").lower() not in ("full", "compact")
+        if k == "LOCAL_REF":
+            return conf.get("PROVIDER", "auto").lower() != "anthropic"
         return True
 
     def build_rows():
@@ -2305,7 +3112,8 @@ def run_tui():
               "NOTICE": "Notice", "RESET": "Reset time",
               "RULE": "Rule line", "MARGIN": "Margin", "GIT": "Git",
               "BUDGET_MONTH": "Budget $/mo", "BUDGET_DAY": "Budget $/day",
-              "REMOTE": "Remote fetch", "NOTIFY": "Notify", "UPDATE": "Updates"}
+              "REMOTE": "Remote fetch", "NOTIFY": "Notify", "UPDATE": "Updates",
+              "PROVIDER": "Local models", "LOCAL_REF": "Saved vs"}
     ENUM_NAMES = {"REMOTE": {"0": "off", "1": "on"}, "RULE": {"0": "off", "1": "on"},
                   "BAR_HEAT": {"0": "off", "1": "on"}}
 
@@ -2317,17 +3125,18 @@ def run_tui():
 
     pv_cache = {}
 
-    def preview_lines(width):
+    def preview_lines(width, sc=None, kind=None):
         # Memoized: cursor-only keystrokes must not re-scan every transcript.
-        sc = state_conf()
-        ck = (width, tuple(sorted(sc.items())))
+        sc = sc or state_conf()
+        kind = kind or sample
+        ck = (width, kind, tuple(sorted(sc.items())))
         hit = pv_cache.get(ck)
         if hit is not None:
             return hit
         globals()["WIDTH"] = max(20, width)
         try:
             apply_config(sc)
-            text, _, _, _ = render_status(_sample_payload())
+            text, _, _, _ = render_status(_sample_payload(kind))
             out = text.split("\n") or [""]
         except Exception as e:
             out = ["(preview failed: %s)" % type(e).__name__]
@@ -2357,7 +3166,7 @@ def run_tui():
             tout.write("".join(buf)); tout.flush()
             return None
         pv = preview_lines(cols - 2)
-        head_h, foot_h = 2, 4 + len(pv)
+        head_h, foot_h = 2, 5 + len(pv)
         avail = max(3, lines_n - head_h - foot_h)
 
         if cursor < top: top = cursor
@@ -2366,11 +3175,11 @@ def run_tui():
         dirty = state_conf() != saved_state
         title = " Claude statusline — configurator"
         mod = " · modified" if dirty else ""
-        keys = "   ↑↓ move · ←→ change · space toggle · K/J reorder · p/P presets · s save · q quit"
-        keys = keys[:max(0, cols - 1 - len(title) - len(mod))]
+        hint = "   s save · q quit"
+        hint = hint[:max(0, cols - 1 - len(title) - len(mod))]
         buf.append("\033[1m" + title + "\033[0m"
                    + ("\033[38;5;179m" + mod + "\033[0m" if mod else "")
-                   + "\033[38;5;245m" + keys + "\033[0m\r\n")
+                   + "\033[38;5;245m" + hint + "\033[0m\r\n")
 
         def rule(cnt, arrow):
             # Scroll hint lives inside the rule so the layout height never changes.
@@ -2453,7 +3262,13 @@ def run_tui():
         help_key = ref_c if kind_c == "opt" else (ref_c[0][ref_c[1]][0] if kind_c == "seg" else "")
         # Always emit the help line, even empty — a stable layout doesn't jump.
         buf.append("\033[38;5;245m " + TUI_HELP.get(help_key, "")[:cols - 2] + "\033[0m\r\n")
-        buf.append("\033[38;5;245m preview — live, with your real spend numbers"
+        # Every key, most important first, cut to the width — save and quit
+        # can never fall off the edge (the title line repeats them too).
+        keys = (" s save · q quit · ↑↓ move · ←→ change · space toggle · K/J reorder"
+                " · v sample · tab section · p/P presets · r reset")
+        buf.append("\033[38;5;245m" + keys[:cols - 1] + "\033[0m\r\n")
+        buf.append("\033[38;5;245m preview — %s sample, your real spend (v switches)"
+                   % SAMPLE_NAMES.get(sample, sample)
                    + ("   " + msg if msg else "") + "\033[0m\r\n")
         for line in pv:
             buf.append(" " + line + "\r\n")
@@ -2519,16 +3334,105 @@ def run_tui():
                 v = int(DEFAULTS[key])
             conf[key] = str(max(lo, min(hi, v + step * inc)))
 
+    def choose_profile():
+        # The one question of the first run. Each answer previews immediately with
+        # that profile's segments and a matching sample session.
+        nonlocal sample, last_size
+        order = ["plan", "api", "local"]
+        idx = order.index(guess) if guess in order else 0
+        brand = PALETTES["default"]["brand"]
+        while True:
+            try:
+                cols, lines_n = os.get_terminal_size(tout.fileno())
+            except OSError:
+                cols, lines_n = 80, 24
+            last_size = (cols, lines_n)
+            if lines_n < 12 or cols < 40:
+                tout.write("\033[H\033[2JTerminal too small for setup — enlarge the window,\r\n"
+                           "or press q to quit.\r\n")
+                tout.flush()
+                key = wait_key()
+                if key in ("q", "\x03", "esc"):
+                    return "quit", None
+                continue
+            prof = order[idx]
+            sc = state_conf()
+            sc.update(PROFILES[prof][2])
+            pv = preview_lines(cols - 2, sc, prof)
+            dim, rst = "\033[38;5;245m", "\033[0m"
+            buf = ["\033[H\033[2J",
+                   "\033[1m Claude statusline — setup" + rst
+                   + dim + "   one question, then the full editor" + rst + "\r\n",
+                   "\033[38;5;238m" + "─" * max(0, cols - 1) + rst + "\r\n",
+                   " How do you use Claude Code?\r\n"]
+            if guess_why:
+                buf.append(dim + (" detected: " + " · ".join(guess_why))[:cols - 1] + rst + "\r\n")
+            buf.append("\r\n")
+            for i, k in enumerate(order):
+                name, desc, _ = PROFILES[k]
+                desc += "  (detected)" if k == guess and guess_why else ""
+                room = cols - 44
+                tail = (" " + desc[:room]) if room >= 12 else ""
+                if i == idx:
+                    buf.append(" \033[38;5;%dm▸%s\033[48;5;237m\033[1m %d %-36s%s%s%s%s\r\n"
+                               % (brand, rst, i + 1, name, rst, dim, tail, rst))
+                else:
+                    buf.append("   %d %-36s%s%s%s\r\n" % (i + 1, name, dim, tail, rst))
+            buf.append("\r\n" + dim + " Mixed? Pick the one you use most — a session on a local model"
+                       " switches to the local layout by itself."[:cols - 1] + rst + "\r\n")
+            if had_conf:
+                buf.append(dim + " A profile only picks the segments on both lines — your theme,"
+                           " palette and other settings stay."[:cols - 1] + rst + "\r\n")
+            buf.append("\033[38;5;238m" + "─" * max(0, cols - 1) + rst + "\r\n")
+            buf.append(dim + " preview — %s sample, your real spend" % SAMPLE_NAMES[prof] + rst + "\r\n")
+            for line in pv:
+                buf.append(" " + line + "\r\n")
+            buf.append("\r\n" + dim + (" ↑↓ choose · enter → open the editor with it · s → save it"
+                                       " and finish · q quit")[:cols - 1] + rst + "\r\n")
+            tout.write("".join(buf)); tout.flush()
+            key = wait_key()
+            if key is None:
+                continue                              # resized: redraw
+            if key in ("up", "k"):
+                idx = (idx - 1) % len(order)
+            elif key in ("down", "j", "\t"):
+                idx = (idx + 1) % len(order)
+            elif key in ("1", "2", "3"):
+                idx = int(key) - 1
+            elif key in ("\r", "\n", " ", "right"):
+                sample = prof
+                return "edit", prof
+            elif key == "s":
+                sample = prof
+                return "save", prof
+            elif key in ("q", "\x03", "esc"):
+                return "quit", None
+
     fd = tin.fileno()
     old = termios.tcgetattr(fd)
     raw = termios.tcgetattr(fd)
-    raw[3] &= ~(termios.ECHO | termios.ICANON)   # lflags: raw-ish, keep signals
+    # lflags: no echo, no line buffering, no signals — Ctrl-C arrives as \x03 and
+    # takes the normal quit path (with its unsaved-changes prompt), never a traceback.
+    raw[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG)
     raw[6][termios.VMIN], raw[6][termios.VTIME] = 1, 0
     tout.write("\033[?1049h\033[?25l")
     tout.flush()
     try:
         termios.tcsetattr(fd, termios.TCSADRAIN, raw)
-        while True:
+        go = True
+        if first_run:
+            action, prof = choose_profile()
+            if action == "quit":
+                go = False
+            else:
+                conf.update(PROFILES[prof][2])
+                items1[:], items2[:] = mklist("SEGMENTS", CATALOG1), mklist("LINE2", CATALOG2)
+                if action == "save":
+                    write_conf_file(state_conf())
+                    saved_state, ever_saved, go = state_conf(), True, False
+                else:
+                    msg = "profile: %s — tweak anything, s saves" % PROFILES[prof][0]
+        while go:
             rows = build_rows()
             cursor = resolve(rows, cur_id, prev_idx)
             cur_id, prev_idx = row_id(rows[cursor]), cursor
@@ -2588,6 +3492,10 @@ def run_tui():
                 if name:
                     write_conf_file(state_conf(), os.path.join(PRESET_DIR, name + ".conf"))
                     msg = "saved preset: " + name
+            elif key == "v":
+                sample = SAMPLES[(SAMPLES.index(sample) + 1) % len(SAMPLES)] \
+                    if sample in SAMPLES else SAMPLES[0]
+                msg = "sample: " + SAMPLE_NAMES[sample]
             elif key == "\t":
                 # jump to the next section: options → line 1 → line 2 → options
                 starts = [0] + [i + 1 for i, r in enumerate(rows) if r[0] == "head"]
@@ -2626,13 +3534,16 @@ def run_tui():
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         tout.write("\033[?1049l\033[?25h")
         tout.flush()
-    print(("✓ wrote " + CONF_PATH_PY + "\n  Open a NEW Claude Code session to see it.")
+    print(("✓ wrote " + CONF_PATH_PY + "\n  The statusline picks it up on its next refresh.")
           if ever_saved else "Nothing written.")
 
 # ---- entry ----------------------------------------------------------------------
 if MODE == "tui":
     run_tui()
 else:
+    if MODE == "preview":
+        _k = os.environ.get("PREVIEW_KIND", "plan")
+        d = _sample_payload(_k if _k in SAMPLES else "plan")
     text, meters, remote, now = render_status(d)
     if MODE == "render":
         maybe_notify(meters, remote, d, now)
@@ -2640,45 +3551,39 @@ else:
 PYEOF
 )
 
-# ---- sample payload used by --preview and the wizard ------------------------
-sample_json() {
-  python3 - "$PWD" <<'EOF'
-import json, os, sys, time
-now = time.time()
-print(json.dumps({
-    "session_name": "usage statusline",
-    "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
-    "effort": {"level": "high"},
-    "cwd": sys.argv[1],
-    "workspace": {"current_dir": sys.argv[1], "project_dir": sys.argv[1]},
-    "pr": {"number": 42, "review_state": "approved"},
-    "context_window": {"used_percentage": 12, "context_window_size": 1000000},
-    "cost": {"total_cost_usd": 2.10, "total_duration_ms": 4260000},
-    "rate_limits": {"five_hour": {"used_percentage": 34, "resets_at": now + 2340},
-                    "seven_day": {"used_percentage": 83, "resets_at": now + 200000}},
-}))
-EOF
-}
-
-render_preview() { # render_preview KEY=VAL ...
+render_preview() { # render_preview KEY=VAL ...   (PREVIEW_KIND=plan|api|local)
   # Piped stdout hides the terminal size from Python, so measure it here; the -2
   # leaves room for the gallery's two-space indent.
   local _cols="${COLUMNS:-$(stty size < /dev/tty 2>/dev/null | awk '{print $2}')}"
-  sample_json | env USAGE_MODE=preview COLUMNS=$(( ${_cols:-102} - 2 )) "$@" python3 -c "$PY"
+  env USAGE_MODE=preview TUI_CWD="$PWD" COLUMNS=$(( ${_cols:-102} - 2 )) "$@" \
+    python3 -c "$PY" < /dev/null
 }
 
 case "${1:-}" in
-  --configure)
-    # Live TUI editor (raw /dev/tty, zero deps). Falls back to writing defaults
-    # when no terminal is attached.
-    USAGE_MODE=tui TUI_CWD="$PWD" python3 -c "$PY" < /dev/null
+  --configure|--setup)
+    # Live TUI editor (raw /dev/tty, zero deps). --setup starts with the
+    # "how do you use Claude Code?" question even when a config exists. Without
+    # a terminal it writes defaults, but never over an existing config.
+    setup=""; [ "$1" = "--setup" ] && setup=1
+    USAGE_MODE=tui TUI_CWD="$PWD" TUI_SETUP="$setup" python3 -c "$PY" < /dev/null
     exit $? ;;
   --preview)
-    if [ -n "${2:-}" ]; then
-      render_preview CLAUDE_USAGE_THEME="$2" ${3:+CLAUDE_USAGE_PALETTE="$3"}
+    # --preview [theme] [palette] [plan|api|local] — the sample kind may come
+    # anywhere after the flag, so "--preview local" works on its own.
+    kind=plan; th=""; pal=""
+    shift
+    for a in "$@"; do
+      case "$a" in
+        plan|api|local) kind="$a" ;;
+        *) if [ -z "$th" ]; then th="$a"; elif [ -z "$pal" ]; then pal="$a"; fi ;;
+      esac
+    done
+    if [ -n "$th" ]; then
+      render_preview PREVIEW_KIND="$kind" CLAUDE_USAGE_THEME="$th" ${pal:+CLAUDE_USAGE_PALETTE="$pal"}
     else
       for t in $(USAGE_MODE=themes python3 -c "$PY" < /dev/null); do
-        printf '%s:\n' "$t"; render_preview CLAUDE_USAGE_THEME="$t" | sed 's/^/  /'; echo
+        printf '%s:\n' "$t"
+        render_preview PREVIEW_KIND="$kind" CLAUDE_USAGE_THEME="$t" | sed 's/^/  /'; echo
       done
     fi
     exit 0 ;;
@@ -2742,7 +3647,9 @@ case "${1:-}" in
     echo "usage: statusline-usage.sh [command]"
     echo "  (no arguments)         read the Claude Code statusline JSON on stdin and render"
     echo "  --configure            full-screen live editor (arrows, space, J/K, s to save)"
-    echo "  --preview [theme] [palette]"
+    echo "  --setup                the editor, starting with the profile question"
+    echo "                         (subscription · API key · local models)"
+    echo "  --preview [theme] [palette] [plan|api|local]"
     echo "                         draw a sample; themes: plain boxed frame dots prompt gutter"
     echo "                         mono powerline slant capsule badge soft rainbow"
     echo "                         palettes: default ocean sunset forest nord dracula gruvbox catppuccin"

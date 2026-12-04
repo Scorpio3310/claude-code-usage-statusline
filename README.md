@@ -21,6 +21,15 @@ Loud, because two windows will run out before they reset:
 session $2.10 · today ≈$72.19 · month ≈$1,284 · credits $12.40 of unlimited · ⚠ 5h limit in ~25m · ⚠ 7d limit in ~23h
 ```
 
+Running Claude Code on a **local model** (Qwen, Llama, GLM… through oMLX, Ollama, LM
+Studio or llama.cpp)? It notices by itself and switches to a layout that fits — no plan
+meters, tokens and speed instead of dollars ([more](#local--third-party-models)):
+
+```
+⚡ Qwen4 35B-A3B Q6  ⌂ oMLX  ctx 6% of 1M  ⏱ 2m
+local 12M tok · 114 tok/s · prefill 2k/s · saved ≈$4.80 vs Sonnet · claude today ≈$45.63 · month ≈$228
+```
+
 Thirteen [themes](#themes), every segment optional, and a wizard that previews each choice
 with your real numbers before you commit to it:
 
@@ -29,7 +38,8 @@ bash ~/.claude/statusline-usage.sh --configure
 ```
 
 <sub>\* Two exceptions, both under your control: the opt‑in [remote meter](#about-the-remote-meter-fable--usage-credits)
-and a once‑a‑day version check (`UPDATE=off` disables it).</sub>
+and a once‑a‑day version check (`UPDATE=off` disables it). Both stay off whenever
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set.</sub>
 
 ## Install
 
@@ -40,11 +50,13 @@ npx claude-usage-statusline
 ```
 
 That's the whole install: it copies the script to `~/.claude/`, registers it in
-`settings.json`, and on first install opens the full-screen configurator (quitting
+`settings.json`, and on first install asks [one question](#configuration) —
+subscription, API key or local models — then lets you save or fine‑tune (quitting
 with `q` writes nothing — defaults apply). An existing config is kept as-is; a
-different statusline you already use is never overwritten (and `settings.json` is
-backed up before any change). With no terminal attached (piped install, CI) it
-writes defaults instead of blocking. Then open a **new** Claude Code session.
+different statusline you already use is never overwritten, `settings.json` is backed
+up before any change, and one that doesn't parse is left alone. With no terminal
+attached (piped install, CI) it writes defaults instead of blocking. Then open a
+**new** Claude Code session.
 
 Updating later:
 
@@ -90,17 +102,44 @@ executable (`chmod +x`), and add this to `~/.claude/settings.json`:
 
 ```bash
 bash ~/.claude/statusline-usage.sh --configure     # wizard, previews every choice
+bash ~/.claude/statusline-usage.sh --setup         # the same, starting from the profile question
 bash ~/.claude/statusline-usage.sh --preview       # every theme, one block each
 ```
+
+The first run (no config yet) asks one question — **how do you use Claude Code?** — and
+`--setup` asks it again any time. The answer it detects is preselected and marked (a
+Claude.ai login, an API key or cloud provider in the environment, local or Claude
+models in your recent transcripts):
+
+| Profile | Line 1 | Line 2 |
+|---|---|---|
+| Pro / Max subscription | model, effort, 5h, 7d, quota, budget, ctx, time | session, local, today, models, month, eom, credits, warn |
+| API key · Bedrock · Vertex · gateway | model, effort, budget, ctx, time, git | session, local, today, models, month, eom, burn, cache, warn |
+| Local models | model, ctx, time, git, dir | local, today, cache, warn |
+
+Move with `↑`/`↓` (or press `1`–`3`); the preview underneath redraws for each profile
+with a matching sample session and your real spend. Then:
+
+- `Enter` loads that profile into the **full editor** (below), where you can change
+  anything else (theme, palette, segments…) and save with `s`;
+- `s` saves the profile as is and exits;
+- `q` leaves without writing anything.
+
+A profile only decides **which segments** show on the two lines (plus `REMOTE=0` for
+API‑key and local setups) — the theme, palette and every other setting you already have
+stay. Mixed setups are fine: pick the one you use most — a session on a local model
+switches to the local layout by itself whatever you chose.
 
 `--configure` opens a **full-screen live editor** — no dependencies, no npm, just the
 script itself. Arrow keys move (`PgUp`/`PgDn`/`Home`/`End` jump, `Tab` hops between
 sections), `←`/`→` (or `+`/`-`) change a value, `space` toggles a segment, `K`/`J`
 move it up or down its line, `s` saves and stays (the header shows `· modified` until
-you do), `q` quits — asking once if you'd discard unsaved changes — and `r` resets to
-defaults. Rows only appear when they can matter, drawn as a tree (`├`/`└`) under the
-row that controls them: `FRAME`/`FRAME_TITLE` show up for the frame theme, `TINT` and
-the heat bar for sep themes, `NOTICE` for the adaptive style, and so on. The preview
+you do), `q` quits — asking once if you'd discard unsaved changes — `r` resets to
+defaults, and `v` switches the preview between a subscription, an API‑key and a
+local‑model sample session. Rows only appear when they can matter, drawn as a tree
+(`├`/`└`) under the row that controls them: `FRAME`/`FRAME_TITLE` show up for the frame
+theme, `TINT` and the heat bar for sep themes, `Saved vs` unless `PROVIDER=anthropic`,
+and so on. The preview
 at the bottom is rendered by the real renderer **with your real spend numbers**, so
 you see exactly what each toggle does before you commit to it:
 
@@ -132,17 +171,20 @@ can be overridden for a single session with the matching `CLAUDE_USAGE_<KEY>` en
 | `NOTICE` | `50` | `adaptive` only: below this a meter is hidden |
 | `RESET` | `auto` | Reset display on the `5h`/`7d`/`quota`/`budget` meters: `auto` = countdown (`·39m`, `·2d`) on full bars only · `always` = countdown also on compact/numeric meters (`7d 63%·2d`) · `time` = the local clock of the reset instead of a countdown (`·14:00` within a day, `·Mon 09:00` within a week) · `off` = never shown |
 | `SEGMENTS` | `model,effort,5h,7d,quota,budget,ctx,time` | Line 1 contents, in order. Also available: `title`, `git`, `dir`, `pr`, `vim`, `agent`, `cmd`, or a bucket by name (`fable`, `opus`, `sonnet`) |
-| `LINE2` | `session,today,models,month,eom,credits,warn` | Line 2 contents, in order. Also available: `burn`, `spark`, `search`, `cache`, `proj` |
+| `LINE2` | `session,local,today,models,month,eom,credits,warn` | Line 2 contents, in order. Also available: `burn`, `spark`, `search`, `cache`, `proj`. `local` is the [local‑model](#local--third-party-models) group — it renders nothing until you've used one today |
 | `GIT` | `branch` | `off` · `branch` (free) · `dirty` (also counts changed files) |
 | `REMOTE` | `0` | Fetch per‑model quotas and the usage‑credit balance (see below) |
 | `NOTIFY` | `off` | `off` · `threshold` (desktop notification on a crossing) · `all` (also when a limit is projected to run out) |
+| `PROVIDER` | `auto` | Local‑model layout: `auto` = whenever the session's model isn't a Claude id · `local` = always (e.g. a Claude‑named finetune served locally) · `anthropic` = never |
+| `LOCAL_REF` | `sonnet` | The Claude model local tokens are priced at for `saved ≈$… vs Sonnet`: `sonnet` · `opus` · `haiku` · `fable` · `off` |
 | `UPDATE` | `notify` | Once-a-day new-version check against GitHub, fully detached: `notify` shows a dim `update vX.Y` hint on line 2 · `auto` also replaces the installed copy by itself (opt-in trade-off: new code without confirmation) · `off` makes no network call at all |
 
 ## Commands
 
 ```bash
 statusline-usage.sh --configure                    # full-screen live editor
-statusline-usage.sh --preview [theme] [palette]    # draw a sample line
+statusline-usage.sh --setup                        # the editor, from the profile question
+statusline-usage.sh --preview [theme] [palette] [plan|api|local]   # draw a sample
 statusline-usage.sh --doctor [--net]               # why isn't something showing up?
 statusline-usage.sh --report [--days N] [--json|--csv]
 statusline-usage.sh --report --projects            # the same window, split per project
@@ -158,16 +200,18 @@ configurator, `p` cycles through them live and `P` saves the current state under
 new name.
 
 `--doctor` checks the config (and the values actually in effect after env overrides),
-whether `statusLine` is registered and points here, transcript and cache state, whether
-an OAuth token can be found **and never prints it**, git detection, and finally draws
-every glyph the themes use so you can see which ones your font renders — plus, on a
-live terminal, a swatch line per palette. It makes no network call unless you pass
-`--net`.
+whether `statusLine` is registered and points here, transcript and cache state, which
+local models it has seen, where this shell's `ANTHROPIC_BASE_URL` points (host and port
+only — `--net` also pings a local server), whether an OAuth token can be found **and
+never prints it**, git detection, and finally draws every glyph the themes use so you
+can see which ones your font renders — plus, on a live terminal, a swatch line per
+palette. It makes no network call unless you pass `--net`.
 
 `--report` prints the spend history straight out of the cache — per day, per model, with
-tokens, searches and cache hit rate; `--report --projects` splits the same window per
-project instead. `--json` and `--csv` are there for when someone asks for a monthly
-number:
+tokens, searches and cache hit rate, plus a `local_tokens` column and summary line when
+you've used local models (`--json` adds a `local` block per model); `--report --projects`
+splits the same window per project instead. `--json` and `--csv` are there for when
+someone asks for a monthly number:
 
 ```
 day           Fable    Opus    total  searches  cache_pct      tokens
@@ -259,9 +303,10 @@ colorless and iconless whatever `ICONS` says).
 statusline command. That also drives **width‑aware fitting**: when the line doesn't fit,
 segments are dropped least‑important‑first (`spark → title → dir → cmd → vim →
 agent → search → effort → proj → pr → cache → git → time → ctx → burn → …`) and, in
-the last resort, the line is clipped with `…`. The model,
-the meters and the warnings are never dropped — they're the reason the line exists.
-Nothing ever wraps onto a second row.
+the last resort, the line is clipped with `…`. In a local‑model session the order on
+line 2 flips: Claude spend goes first, `local … tok` and the speed stay longest. The
+model, the meters and the warnings are never dropped — they're the reason the line
+exists. Nothing ever wraps onto a second row.
 
 ### Adaptive levels
 
@@ -287,7 +332,8 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 | Segment | Source | Meaning |
 |---|---|---|
 | `refactor pricing` | `session_name` | The session title you set with `/rename`. Truncated, and among the first things dropped on a narrow terminal. |
-| `⚡ Opus 5.5·1M` | `model.id` | Current model, colored per family (Opus / Sonnet / Haiku / Fable), with version and a `·1M` tag when running with the 1M‑token context window. |
+| `⚡ Opus 5.5·1M` | `model.id` | Current model, colored per family (Opus / Sonnet / Haiku / Fable), with version and a `·1M` tag when running with the 1M‑token context window. A local model gets a short label (`Qwen4 35B-A3B`), its family's color and the quantization (`Q6`) dimmed. |
+| `⌂ oMLX` | `ANTHROPIC_BASE_URL` | Only for non‑Claude models: where the tokens come from — the server by port (oMLX, Ollama, LM Studio, llama.cpp, LiteLLM, claude‑code‑router), `⌂ local :8080`, a LAN host, or `via openrouter.ai` for a remote gateway. |
 | `high` | `effort.level` | Reasoning effort (`low`/`medium`/`high`/`xhigh`/`max`). Omitted when the model doesn't support it. |
 | `⚡fast` | `fast_mode` | Fast mode is on — worth noticing, it's **double** the per‑token price. |
 | `5h … %·39m` | `rate_limits.five_hour` | Your **5‑hour** subscription usage and the countdown to reset (the `·39m` part follows the `RESET` option — countdown, wall‑clock time, or hidden). |
@@ -309,7 +355,10 @@ The `·2d` reset suffix follows the `RESET` option: `auto` keeps it on full bars
 |---|---|---|
 | `session $2.10` | `cost.total_cost_usd` | Cost of **this** session, as reported by Claude Code. |
 | `today ≈$72.19` | local transcripts | Estimated total across **all** local sessions today (see below). |
-| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable costs 2.5× Opus 5.5 per token, so the split is usually the interesting part. |
+| `(Opus $38.66 · Fable $33.52)` | local transcripts | Today split by model family — Fable 5.2 costs 2× Opus 5.5 per token, so the split is usually the interesting part. |
+| `local 12M tok` | local transcripts | Tokens on local / third‑party models today, all sessions. They cost $0 and never count toward `today`/`month`. |
+| `114 tok/s · prefill 2k/s` | oMLX / transcripts | Local sessions only: generation (and prompt) speed — exact from oMLX's usage database, `~` estimated from request timing for other servers. |
+| `saved ≈$4.80 vs Sonnet` | local transcripts | Local sessions only: today's local tokens priced at `LOCAL_REF`. |
 | `month ≈$1,284` | local transcripts | Month to date, same reconstruction. |
 | `≈$88/h` | local transcripts | Burn rate from hourly buckets: the current hour extrapolated once it has ten minutes of signal, otherwise the last complete one. |
 | `eom ≈$32,750` | computed | Straight-line month-end forecast from the pace so far (hidden in the first two days of a month). Red — plus a `projected over budget` warning — when it beats `BUDGET_MONTH`, which tells you you're heading over **before** it happens. |
@@ -337,7 +386,8 @@ every burst looks like an emergency.
 
 Up to two warnings are shown, worst first: limit already reached → soonest projected
 limit → credits over threshold → projected over budget (`eom`) → auto‑compact
-approaching.
+approaching (on a local model: `ctx N% — /compact soon` once `ctx` reaches
+`THRESHOLD`).
 
 ### Will the conversation be compacted?
 
@@ -380,18 +430,26 @@ cost seconds — the warm incremental pass costs a few milliseconds. The first r
 an upgrade (or a timezone change, which invalidates the local‑day grouping) re‑reads
 everything once.
 
+Each API response is counted **once**. Claude Code writes one transcript line per
+content block (thinking, text, every tool call), and each line repeats the full usage
+of the message — counting lines instead of messages, as versions before 1.0.5 did,
+inflated totals 2–4×. Responses are now deduplicated by message id, so expect lower
+numbers after upgrading; they match what the API actually billed.
+
 Cache reads are priced per model, not per tier: a cache hit costs 0.1× the input rate
-everywhere except on Opus 5.5, where it is 0.05× ($0.20 per Mtok), and on Fable 5.1
-and Mythos 5.1, where it is 0.025× ($0.25 per Mtok instead of $1). On a long agentic
-session cache reads are most of the bill, so the exact model matters. Opus 5.5 is
-cheaper than Opus 5 ($4/$20 per Mtok instead of $5/$25); Sonnet 5 and 5.5 are $2/$10.
-Haiku 5.5 has two rate cards picked per request by prompt size (uncached input plus
-cache reads and writes): $0.10/$0.50 up to 100k tokens, $0.50/$2.50 above it.
+by default, 0.05× on Opus 5.5 ($0.20 per Mtok) and Sonnet 5.5 ($0.10), and 0.025× on
+the Fable 5.1+ generation ($0.20 per Mtok on Fable 5.2, $0.25 on Fable 5.1). On a long
+agentic session cache reads are most of the bill, so the exact model matters. Fable 5.2
+is $8/$40 per Mtok (Fable 5.1 $10/$50); Opus 5.5 is $4/$20, Opus 5 and 4.8 $5/$25, the
+old Opus 4/4.1 $15/$75; Sonnet 5 and 5.5 are $2/$10. Haiku 5.5 has two rate cards
+picked per request by prompt size (uncached input plus cache reads and writes):
+$0.10/$0.50 up to 100k tokens, $0.50/$2.50 above it.
 
 Fast mode is priced correctly: messages carry `usage.speed`, and on the models that
 support it fast mode bills at **double** the standard rate ($8/$40 per Mtok on Opus 5.5
-instead of $4/$20, $10/$50 on Opus 5). Web searches are counted too — they're billed per request on top of
-tokens, so a search‑heavy day is more expensive than its token count suggests.
+instead of $4/$20, $10/$50 on Opus 5, $16/$80 on Fable 5.2). Web searches are counted
+too — they're billed per request on top of tokens, so a search‑heavy day is more
+expensive than its token count suggests.
 
 Important:
 - It's an **estimate at published API list prices** (hence `≈`). On **Pro/Max** plans
@@ -400,12 +458,15 @@ Important:
   cost once usage spills onto credits.
 - It counts only **local Claude Code** sessions — it does **not** include claude.ai
   web usage or other machines.
+- Responses from **local or third‑party models** cost $0 here: their tokens are counted
+  separately (`local 12M tok`) and never priced as Claude.
 
 ### About the remote meter (Fable + usage credits)
 
 Claude Code puts only `five_hour` and `seven_day` into the statusline payload. Per‑model
-weekly windows — the ones `/usage` shows, e.g. **Fable**, the shared Fable 5.x pool — and the usage‑credit balance
-are simply not in the data the statusline receives, at any version. The only way to show
+weekly windows — the ones `/usage` shows, e.g. **Fable**, the shared Fable 5.x pool — and
+the usage‑credit balance are simply not in the data the statusline receives, at any
+version. The only way to show
 them is to ask the same endpoint `/usage` reads, so this is **opt‑in and off by default**:
 
 ```bash
@@ -420,6 +481,9 @@ dollars, `$X left this week` is shown too — Claude Code itself ignores those f
 
 How it behaves when enabled:
 
+- **Only subscription sessions ask.** A session on an API key, Bedrock/Vertex/Foundry,
+  a gateway or a local model has no Claude.ai plan behind it, so it never fetches — and
+  neither does any session while `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set.
 - **It never blocks a render.** The statusline always draws the last cached reading
   (~0 ms). When that reading is older than 120 s, a detached background process
   refreshes it for the *next* render. The numbers therefore appear one render late on a
@@ -447,6 +511,51 @@ The trade‑off worth knowing: `/api/oauth/usage` is a private, undocumented end
 can change without notice, and if it does, these segments quietly disappear until the
 parsing is updated. Everything else in the script keeps working.
 
+### Local & third-party models
+
+Claude Code runs happily against a local server — oMLX
+(`omlx launch claude`), Ollama, LM Studio, llama.cpp, LiteLLM or claude‑code‑router —
+through `ANTHROPIC_BASE_URL`. Claude Code puts no provider in the statusline payload,
+so the script decides from two things it can see: the **model id** (not a Claude id →
+local layout) and the **base URL's host** (loopback/LAN → local, anything else → a
+remote gateway). No setting needed:
+
+```
+⚡ Qwen4 35B-A3B Q6  ⌂ oMLX  ctx 6% of 1M  ⏱ 2m
+local 12M tok · 114 tok/s · prefill 2k/s · saved ≈$4.80 vs Sonnet · claude today ≈$45.63 · month ≈$228
+```
+
+What changes in a local session:
+
+- **Gone:** the 5h/7d meters, per‑model quotas, credits and the remote fetch — a local
+  server has no plan limits, and Claude Code sends no `rate_limits` there anyway. The
+  `compact in ~…` estimate is gone too (Claude's auto‑compact thresholds don't apply to
+  an arbitrary model); instead `ctx` turns into a `/compact soon` warning at `THRESHOLD`.
+- **Model:** a short label parsed from whatever id the server reports —
+  `Qwen4-35B-A3B-oQ6e-mtp`, `qwen3-coder:30b-a3b-q4_K_M`, `mlx-community/…-4bit`, GGUF
+  file names, `z-ai/glm-4.6` — in the family's color (Qwen, Llama, GLM, DeepSeek, Kimi,
+  Gemma, Mistral, gpt‑oss, Phi, MiniMax, Granite, Nemotron), the quantization dimmed.
+- **Line 2:** `local … tok` today, speed, `saved ≈$… vs Sonnet`, then your Claude spend
+  labelled `claude today`; `month`/`eom` only show on days you've also used Claude.
+  `cache` becomes the local server's prefix‑cache hit rate.
+- **Speed:** with oMLX it's exact — generation and prefill tok/s for the current hour,
+  read (read‑only, 100 ms timeout) from oMLX's own `~/.omlx/usage.sqlite3`. For other
+  servers it's estimated from request→reply timing in the transcript and marked `~`.
+- **Network:** nothing. `omlx launch claude` also sets
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, which the script treats as `UPDATE=off`.
+
+If local is all you run, pick **Local models** in `--setup`: line 1 becomes model,
+ctx, time, git and dir, line 2 `local, today, cache, warn`. Two settings, both
+optional: `PROVIDER` forces the layout (`local` for a Claude‑named finetune you serve
+yourself, `anthropic` to never switch), and `LOCAL_REF` picks the model `saved`
+compares against (or `off`). A Claude session shows the `local` group too — just the
+token count — on days you've used a local model.
+
+One thing worth setting on the Claude Code side: for model ids it doesn't know, Claude
+Code assumes a **1M‑token** window, so `ctx %` and its auto‑compact are computed against
+1M. If your model's real window is smaller, export `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+(oMLX's launcher does) — `--doctor` reminds you when it isn't set.
+
 ### New models
 
 The model segment is future‑proof — you rarely need to touch the script when Anthropic
@@ -461,13 +570,15 @@ ships a new model:
 - **Pricing** for the `today ≈$` estimate falls back to a default rate for an unrecognized
   model until you add its rate to `model_rates()` — API prices aren't part of the statusline
   data, so they can't be detected automatically. The cache‑read multiplier lives there too:
-  0.1× of the input rate by default, 0.05× for Opus 5.5, 0.025× for the Fable 5.1 generation.
+  0.1× of the input rate by default, 0.05× for Opus 5.5 and Sonnet 5.5, 0.025× for the
+  Fable 5.1+ generation. Ids that aren't Claude at all are local / third‑party models and
+  are never priced.
 
 ## Notes & limitations
 
 - `rate_limits` only appear for **Pro/Max** subscribers and only **after the first
-  reply** in a session. Until then the statusline shows the model plus a short
-  `usage n/a` hint.
+  reply** in a session. Until then a subscription session shows a short
+  `5h/7d after first reply` hint; API‑key, cloud and local sessions show nothing.
 - The `5h` and `7d` figures are **account‑wide** (shared across claude.ai, Claude
   Desktop, and Claude Code) — not per‑session — and only range **0 → 100%**. There is
   **no "how far over the limit"** value, and **no "extra/overage tokens beyond your
@@ -492,7 +603,7 @@ ships a new model:
 | File | Role |
 |------|------|
 | `statusline-usage.sh` | The statusline script (Bash wrapper around inline `python3`), plus `--configure`. |
-| `install.sh` | One‑command installer; runs the configuration picker. |
+| `install.sh` | One‑command installer; runs the configurator (first run: the profile question). Never rewrites a `settings.json` it can't parse. |
 | `README.md` | This file. |
 | `screenshot.png` | Hero screenshot: the statusline in a live Claude Code session. |
 | `configurator.png` | The full-screen `--configure` editor. |

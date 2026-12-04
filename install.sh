@@ -27,7 +27,7 @@ if [ "${1:-}" = "--update" ]; then
   cp "$SRC" "$DEST"
   chmod +x "$DEST"
   echo "✓ updated $DEST (v${OLD_VER:-?} → v${NEW_VER:-?})"
-  echo "  Config and settings untouched. Open a NEW Claude Code session to pick it up."
+  echo "  Config and settings untouched. Running sessions pick it up on their next refresh."
   exit 0
 fi
 
@@ -37,39 +37,64 @@ chmod +x "$DEST"
 echo "✓ installed script v${NEW_VER:-?} → $DEST"
 
 python3 - "$SETTINGS" "$DEST" <<'PY'
-import json, os, shutil, sys
+import json, os, shlex, shutil, sys
 settings, script = sys.argv[1], sys.argv[2]
 d = {}
 if os.path.exists(settings):
     try:
-        d = json.load(open(settings))
-    except Exception:
-        d = {}
+        with open(settings) as fh:
+            d = json.load(fh)
+        if not isinstance(d, dict):
+            raise ValueError("top level is not an object")
+    except Exception as e:
+        # Never rewrite a settings file we could not read — that would drop every
+        # other setting in it.
+        print("⚠ Could not parse %s (%s)." % (settings, e))
+        print("  Left it untouched. Fix the file, then add this by hand:")
+        print('    "statusLine": {"type": "command", "command": "%s", "padding": 1}' % script)
+        sys.exit(0)
+
+def same_script(cmd):
+    # "bash ~/.claude/statusline-usage.sh", "~/.claude/…", "$HOME/.claude/…" all count.
+    try:
+        parts = shlex.split(cmd or "")
+    except ValueError:
+        return False
+    if parts and os.path.basename(parts[0]) in ("bash", "sh", "zsh"):
+        parts = parts[1:]
+    if not parts:
+        return False
+    path = os.path.expanduser(os.path.expandvars(parts[0]))
+    return os.path.realpath(path) == os.path.realpath(script)
+
 existing = d.get("statusLine")
-if existing and existing.get("command") != script:
+if isinstance(existing, dict) and same_script(existing.get("command")):
+    print("✓ statusLine already points at this script — settings untouched")
+elif existing:
     print("⚠ You already have a different statusLine configured:")
     print("   ", json.dumps(existing))
     print("   Leaving it untouched (no backup written). To use this one, set")
     print("    statusLine.command to:", script)
 else:
-    # Back up only when we are about to modify the file — a no-op re-install
-    # must not clobber the previous backup.
-    if os.path.exists(settings) and existing != {"type": "command", "command": script, "padding": 1}:
+    if os.path.exists(settings):
         shutil.copy(settings, settings + ".bak")
     d["statusLine"] = {"type": "command", "command": script, "padding": 1}
-    with open(settings, "w") as f:
+    tmp = settings + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(d, f, indent=2)
         f.write("\n")
+    os.replace(tmp, settings)
     print("✓ registered statusLine in", settings)
     if os.path.exists(settings + ".bak"):
         print("  (backup saved as settings.json.bak)")
 PY
 
-# Ask what to show. Falls back to writing defaults when there's no terminal
-# (piped installs, CI), so this never blocks an unattended run.
+# Ask what to show: the first run opens with "subscription, API key or local
+# models?" and a live preview. Falls back to writing defaults when there's no
+# terminal (piped installs, CI), so this never blocks an unattended run.
 if [ -f "$HOME/.claude/statusline-usage.conf" ]; then
   echo "✓ keeping existing config → $HOME/.claude/statusline-usage.conf"
-  echo "  (change it with: bash $DEST --configure)"
+  echo "  (change it with: bash $DEST --configure, or start over with --setup)"
 else
   bash "$DEST" --configure
 fi
@@ -77,7 +102,9 @@ fi
 echo
 echo "Done. Open a NEW Claude Code session to see the usage statusline."
 echo "Tip: re-run the editor any time with  bash $DEST --configure"
+echo "     bash $DEST --setup       # start over from the profile question"
 echo "     bash $DEST --preview     # every theme, rendered with sample data"
+echo "     bash $DEST --preview local   # the same with a local-model session"
 echo "     bash $DEST --doctor      # check config, caches, token, glyphs"
 echo "     bash $DEST --report      # per-day spend by model (--json / --csv)"
 echo "     bash $DEST --save-preset work   # snapshot configs, switch with --preset"
@@ -85,3 +112,4 @@ echo "     or override a single setting for one session, e.g."
 echo "       export CLAUDE_USAGE_STYLE=full      # adaptive | full | compact"
 echo "       export CLAUDE_USAGE_THRESHOLD=75"
 echo "       export CLAUDE_USAGE_REMOTE=1        # Fable meter + usage credits"
+echo "       export CLAUDE_USAGE_PROVIDER=local  # force the local-model layout"
